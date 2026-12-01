@@ -8,10 +8,12 @@ import com.ddalkkak.eq.dsp.FilterType
  *   Preamp: -6.2 dB
  *   Filter 1: ON PK Fc 105 Hz Gain 4.0 dB Q 0.70
  * PK·PEQ / LSC·LS / HSC·HS (Q 없는 LS·HS 는 0.71). 꺼진 필터(OFF)는 끈 채로, 그 밖의 종류는 건너뜀.
- * 'Channel: L/R' 블록 안의 필터는 좌우를 따로 못 담아서 건너뜀 (skippedChannel 로 알려 줌).
+ * 'Channel: L' / 'Channel: R' 블록은 채널별 필터 · 채널 게인으로. 그 밖의 채널(C · SUB 등)은 건너뜀 (skippedChannel).
  */
 object ApoParser {
-    data class Result(val filters: List<Filter>, val preamp: Double?, val skipped: Int, val skippedChannel: Int)
+    data class Result(val filters: List<Filter>, val preamp: Double?, val skipped: Int, val skippedChannel: Int,
+                      val filtersL: List<Filter> = emptyList(), val filtersR: List<Filter> = emptyList(),
+                      val gainL: Double = 0.0, val gainR: Double = 0.0)
 
     private val FILTER = Regex(
         """^\s*Filter\s*\d*\s*:\s*(ON|OFF)\s+(\w+)\s+Fc\s+([\d.]+)\s*Hz(?:\s+Gain\s+(-?[\d.]+)\s*dB)?(?:\s+Q\s+([\d.]+))?""",
@@ -21,20 +23,29 @@ object ApoParser {
 
     fun parse(text: String): Result {
         val out = ArrayList<Filter>()
+        val outL = ArrayList<Filter>(); val outR = ArrayList<Filter>()
+        var gL = 0.0; var gR = 0.0
         var preamp: Double? = null
         var skipped = 0
         var skippedCh = 0
-        var allCh = true
+        var ch = "all"           // all · L · R · 그 밖 (건너뜀)
         for (raw in text.lineSequence()) {
             val line = raw.substringBefore('#')
             CHANNEL.find(line)?.let { m ->
-                val v = m.groupValues[1].trim().lowercase()
-                allCh = v == "all" || v == "l r" || v == "1 2"
+                ch = when (m.groupValues[1].trim().lowercase()) {
+                    "all", "l r", "1 2" -> "all"
+                    "l", "1", "left" -> "L"
+                    "r", "2", "right" -> "R"
+                    else -> "other"
+                }
                 return@let
             }
-            PREAMP.find(line)?.let { m -> if (allCh) preamp = (preamp ?: 0.0) + m.groupValues[1].toDouble() }
+            PREAMP.find(line)?.let { m ->
+                val v = m.groupValues[1].toDouble()
+                when (ch) { "all" -> preamp = (preamp ?: 0.0) + v; "L" -> gL += v; "R" -> gR += v }
+            }
             val m = FILTER.find(line) ?: continue
-            if (!allCh) { skippedCh++; continue }
+            if (ch == "other") { skippedCh++; continue }
             val type = when (m.groupValues[2].uppercase()) {
                 "PK", "PEQ" -> FilterType.PK
                 "LSC", "LS" -> FilterType.LSC
@@ -46,8 +57,9 @@ object ApoParser {
             val q = m.groupValues[5].toDoubleOrNull() ?: if (type == FilterType.PK) { skipped++; continue } else 0.71
             val fc = m.groupValues[3].toDouble()
             if (fc !in 10.0..22000.0 || q <= 0) { skipped++; continue }
-            out += Filter(type, fc, gain, q, enabled = m.groupValues[1].equals("ON", true))
+            val f = Filter(type, fc, gain, q, enabled = m.groupValues[1].equals("ON", true))
+            when (ch) { "L" -> outL += f; "R" -> outR += f; else -> out += f }
         }
-        return Result(out, preamp, skipped, skippedCh)
+        return Result(out, preamp, skipped, skippedCh, outL, outR, gL, gR)
     }
 }

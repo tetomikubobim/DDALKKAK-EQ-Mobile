@@ -149,18 +149,19 @@ private fun importApoFile(ctx: android.content.Context, uri: android.net.Uri): P
         ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().take(512 * 1024).toByteArray().toString(Charsets.UTF_8) }
     }.getOrNull() ?: return null
     val r = com.ddalkkak.eq.model.ApoParser.parse(text)
-    if (r.filters.isEmpty()) return null
+    if (r.filters.isEmpty() && r.filtersL.isEmpty() && r.filtersR.isEmpty()) return null
     var name = uri.lastPathSegment.orEmpty().substringAfterLast('/').substringBeforeLast('.')
     ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
         if (c.moveToFirst()) name = c.getString(0).substringBeforeLast('.')
     }
     name = name.removeSuffix(" ParametricEQ").removeSuffix(" GraphicEQ").ifBlank { "가져온 프리셋" }
-    val p = AppState.createBlank(name).copy(filters = r.filters)
+    val p = AppState.createBlank(name).copy(filters = r.filters, filtersL = r.filtersL, filtersR = r.filtersR, gainL = r.gainL, gainR = r.gainR)
     AppState.upsert(p)
     val notes = buildList {
         add("필터 ${r.filters.size}개를 가져왔어요. 프리앰프는 자동(클리핑 방지)으로 둬요" +
             (r.preamp?.let { " (파일 값 ${fmtDb(it)} dB)" } ?: "") + ".")
-        if (r.skippedChannel > 0) add("좌우 따로(Channel: L/R) 필터 ${r.skippedChannel}개는 건너뛰었어요 — 좌우는 '좌우 밸런스'로 맞춰요.")
+        if (r.filtersL.isNotEmpty() || r.filtersR.isNotEmpty()) add("채널별 필터: 왼쪽 ${r.filtersL.size}개 · 오른쪽 ${r.filtersR.size}개 (PEQ 필터의 L · R 탭)")
+        if (r.skippedChannel > 0) add("L · R 이 아닌 채널(C · SUB 등)의 필터 ${r.skippedChannel}개는 건너뛰었어요.")
         if (r.skipped > 0) add("지원하지 않는 필터 ${r.skipped}개는 건너뛰었어요 (PK · LSC · HSC 만).")
     }
     return p to notes.joinToString("\n")
@@ -196,6 +197,9 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
         return
     }
     var editing by remember { mutableStateOf<Int?>(null) }        // -1 = 새 필터
+    var chTab by remember { mutableStateOf("all") }                // PEQ 필터: 공통 · L · R
+    val list = when (chTab) { "L" -> p.filtersL; "R" -> p.filtersR; else -> p.filters }
+    fun withList(l: List<Filter>) = when (chTab) { "L" -> p.copy(filtersL = l); "R" -> p.copy(filtersR = l); else -> p.copy(filters = l) }
     var confirmDelete by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var copying by remember { mutableStateOf(false) }
@@ -308,7 +312,7 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
             )
             if (!p.autoPreamp) {
                 NumberField("프리앰프 (dB)", p.manualPreamp, -30.0..12.0) { AppState.upsert(p.copy(manualPreamp = it)) }
-                Hint("자동이면 ${fmtDb(com.ddalkkak.eq.dsp.Eq.autoPreamp(p.filters))} dB 예요. 슬라이더를 움직이면 자동이 꺼져요.")
+                Hint("자동이면 ${fmtDb(p.copy(autoPreamp = true).preamp)} dB 예요. 슬라이더를 움직이면 자동이 꺼져요.")
             }
             if (p.clipOverDb > 0.05) Hint("⚠ 최대 ${"%.1f".format(p.clipOverDb)} dB 클리핑될 수 있어요. 프리앰프를 낮추거나 자동을 켜 주세요.", C.Red)
         }
@@ -316,14 +320,24 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
         SectionLabel("PEQ 필터")
         Card {
             if (p.firOnly) Hint("FIR 만 쓰는 중이라 PEQ 필터는 적용되지 않아요 (아래 FIR 에서 'PEQ 에 더해서'로 바꾸면 같이 걸려요)", C.Orange)
-            if (p.filtersEdited) {
+            Segmented(listOf("all" to "공통", "L" to "왼쪽 L" + if (p.filtersL.isNotEmpty()) " (${p.filtersL.size})" else "",
+                "R" to "오른쪽 R" + if (p.filtersR.isNotEmpty()) " (${p.filtersR.size})" else ""), chTab, { chTab = it })
+            VSpace(6)
+            if (chTab != "all") {
+                Hint("이 채널에만 더해져요 (공통 필터 · 좌우 밸런스 위에)")
+                val g = if (chTab == "L") p.gainL else p.gainR
+                NumberField("${chTab} 채널 게인 (dB)", g, -12.0..6.0) { v ->
+                    AppState.upsert(if (chTab == "L") p.copy(gainL = v) else p.copy(gainR = v))
+                }
+            }
+            if (chTab == "all" && p.filtersEdited) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Badge("폰에서 고침", C.Orange)
                     Spacer(Modifier.weight(1f))
                     TextButton({ AppState.upsert(p.copy(filters = p.filtersFromPc)) }) { Text("PC 값으로", color = C.Accent) }
                 }
             }
-            p.filters.forEachIndexed { i, f ->
+            list.forEachIndexed { i, f ->
                 if (i > 0) HorizontalDivider(color = C.Line)
                 Row(Modifier.fillMaxWidth().clickable { editing = i }.padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -332,11 +346,11 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
                     Text("${fmtDb(f.gain)} dB", fontSize = 15.sp, modifier = Modifier.width(76.dp),
                         color = if (f.gain > 0) C.Accent else C.Text)
                     Text("Q ${"%.2f".format(f.q)}", fontSize = 14.sp, color = C.Text2, modifier = Modifier.weight(1f))
-                    Switch(f.enabled, { on -> AppState.upsert(p.copy(filters = p.filters.toMutableList().also { it[i] = f.copy(enabled = on) })) },
+                    Switch(f.enabled, { on -> AppState.upsert(withList(list.toMutableList().also { it[i] = f.copy(enabled = on) })) },
                         colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
                 }
             }
-            if (p.filters.isEmpty()) Hint("필터가 없어요")
+            if (list.isEmpty()) Hint("필터가 없어요")
             VSpace()
             OutlinedButton({ editing = -1 }) { Text("+ 필터 추가", color = C.Accent) }
         }
@@ -346,7 +360,7 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
 
         SectionLabel("좌우 밸런스")
         Card(onClick = onBalance) {
-            val ch = p.channels()
+            val ch = p.balanceChannels()
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("좌우 밸런스 맞추기", fontSize = 16.sp, modifier = Modifier.weight(1f))
                 if (p.balanceEdited) Badge("폰에서 고침", C.Orange) else if (p.balance.isNotEmpty()) Badge("PC 값", C.Text2)
@@ -380,16 +394,16 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
 
     editing?.let { idx ->
         FilterDialog(
-            initial = if (idx >= 0) p.filters[idx] else Filter(FilterType.PK, 1000.0, 0.0, 1.0),
+            initial = if (idx >= 0) list[idx] else Filter(FilterType.PK, 1000.0, 0.0, 1.0),
             isNew = idx < 0,
             onDismiss = { editing = null },
             onDelete = {
-                AppState.upsert(p.copy(filters = p.filters.filterIndexed { i, _ -> i != idx })); editing = null
+                AppState.upsert(withList(list.filterIndexed { i, _ -> i != idx })); editing = null
             },
             onSave = { f ->
-                val list = p.filters.toMutableList()
-                if (idx >= 0) list[idx] = f else list += f
-                AppState.upsert(p.copy(filters = list)); editing = null
+                val l = list.toMutableList()
+                if (idx >= 0) l[idx] = f else l += f
+                AppState.upsert(withList(l)); editing = null
             },
         )
     }

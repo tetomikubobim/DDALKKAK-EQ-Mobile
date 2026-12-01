@@ -52,6 +52,12 @@ fun profileCurves(p: Profile): List<Curve> {
     val eq = wantDb(p, f)
     p.measurement?.let { m -> out += Curve(f, DoubleArray(f.size) { m[it] + eq[it] }, C.Blue, 2.2f, false, "예상 보정 결과") }
     out += Curve(f, eq, C.Gray, 1.5f, true, if (p.hasFir) "EQ 곡선 (FIR 포함)" else "EQ 곡선")
+    if (p.hasChannelEq) {
+        // 채널별 필터 · 게인이 있으면 L · R 곡선 (좌우 밸런스는 빼고 채널별로 더한 것만)
+        val l = com.ddalkkak.eq.dsp.Biquad.chainDb(p.filtersL, f); val r = com.ddalkkak.eq.dsp.Biquad.chainDb(p.filtersR, f)
+        out += Curve(f, DoubleArray(f.size) { eq[it] + l[it] + p.gainL }, C.Orange, 1.4f, false, "EQ L")
+        out += Curve(f, DoubleArray(f.size) { eq[it] + r[it] + p.gainR }, C.Green, 1.4f, false, "EQ R")
+    }
     return out
 }
 

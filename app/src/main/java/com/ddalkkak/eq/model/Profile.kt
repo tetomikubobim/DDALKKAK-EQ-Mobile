@@ -38,19 +38,46 @@ data class Profile(
     val firMode: String = "add",
     val firGainDb: Double = 0.0,
     val firRev: Long = 0,
+    /** 채널별 PEQ (공통 필터 + 좌우 밸런스 위에 더해짐) · 채널 게인 (dB) */
+    val filtersL: List<Filter> = emptyList(),
+    val filtersR: List<Filter> = emptyList(),
+    val gainL: Double = 0.0,
+    val gainR: Double = 0.0,
 ) {
+    val hasChannelEq: Boolean get() = filtersL.isNotEmpty() || filtersR.isNotEmpty() ||
+        kotlin.math.abs(gainL) >= 0.05 || kotlin.math.abs(gainR) >= 0.05
     val hasFir: Boolean get() = firName.isNotEmpty()
     val firOnly: Boolean get() = hasFir && firMode == "replace"
 
-    val preamp: Double get() = if (autoPreamp) Eq.autoPreamp(filters) else manualPreamp
-    val clipOverDb: Double get() = Eq.clipOverDb(filters, preamp)
+    val preamp: Double get() = when {
+        !autoPreamp -> manualPreamp
+        !hasChannelEq -> Eq.autoPreamp(filters)          // PC 와 같은 계산 (golden)
+        else -> { val pk = peakDb(); if (pk <= 0) 0.0 else -kotlin.math.ceil(pk * 10 - 1e-9) / 10 }
+    }
+    val clipOverDb: Double get() = if (!hasChannelEq) Eq.clipOverDb(filters, preamp) else maxOf(0.0, peakDb() + preamp)
+
+    /** 가장 큰 증폭 (dB): 채널별 필터 · 게인이 있으면 더 큰 채널 기준 */
+    private fun peakDb(): Double = maxOf(
+        Eq.maxBoostDb(filters + filtersL) + gainL,
+        Eq.maxBoostDb(filters + filtersR) + gainR,
+    )
     val fromPc: Boolean get() = pcId != null
     val filtersEdited: Boolean get() = fromPc && filters != filtersFromPc
     val balanceEdited: Boolean get() = fromPc && balance != balancePc
 
-    fun channels(): Pair<ChannelEq, ChannelEq>? {
+    /** 좌우 밸런스만 (대역 값 → 피팅, PC 값 그대로면 PC 피팅 결과) */
+    fun balanceChannels(): Pair<ChannelEq, ChannelEq>? {
         if (fromPc && !balanceEdited && pcL != null && pcR != null) return if (pcL.empty && pcR.empty) null else pcL to pcR
         return Balance.channels(balance)
+    }
+
+    /** 채널마다 더하는 것 전부: 좌우 밸런스 + 채널별 PEQ · 게인 */
+    fun channels(): Pair<ChannelEq, ChannelEq>? {
+        val bal = balanceChannels()
+        if (!hasChannelEq) return bal
+        val l = ChannelEq((bal?.first?.preamp ?: 0.0) + gainL, (bal?.first?.filters ?: emptyList()) + filtersL.filter { it.active })
+        val r = ChannelEq((bal?.second?.preamp ?: 0.0) + gainR, (bal?.second?.filters ?: emptyList()) + filtersR.filter { it.active })
+        return l to r
     }
 
     fun loudnessOffsetDb(): Double = Eq.loudnessOffsetDb(filters, preamp, channels())
@@ -92,6 +119,7 @@ data class Profile(
         pcId?.let { put("pcId", it) }; pcCreated?.let { put("pcCreated", it) }
         put("irRates", JSONArray(irRates))
         put("firName", firName); put("firMode", firMode); put("firGainDb", firGainDb); put("firRev", firRev)
+        put("filtersL", filtersJson(filtersL)); put("filtersR", filtersJson(filtersR)); put("gainL", gainL); put("gainR", gainR)
     }
 
     companion object {
@@ -108,6 +136,8 @@ data class Profile(
             irRates = o.optJSONArray("irRates")?.let { a -> List(a.length()) { a.getInt(it) } } ?: emptyList(),
             firName = o.optString("firName", ""), firMode = o.optString("firMode", "add"),
             firGainDb = o.optDouble("firGainDb", 0.0), firRev = o.optLong("firRev", 0),
+            filtersL = parseFilters(o.optJSONArray("filtersL")), filtersR = parseFilters(o.optJSONArray("filtersR")),
+            gainL = o.optDouble("gainL", 0.0), gainR = o.optDouble("gainR", 0.0),
         )
 
         /** PC 묶음 → 프로필. id 는 PC id + 이름 (같은 기기를 다시 받으면 덮어씀). */
@@ -170,7 +200,8 @@ data class Profile(
         pcCreated == other.pcCreated && filtersFromPc == other.filtersFromPc && irRates == other.irRates &&
         graphFreq.contentEquals(other.graphFreq) && measurement.contentEquals(other.measurement) &&
         target.contentEquals(other.target) && firName == other.firName && firMode == other.firMode &&
-        firGainDb == other.firGainDb && firRev == other.firRev
+        firGainDb == other.firGainDb && firRev == other.firRev && filtersL == other.filtersL &&
+        filtersR == other.filtersR && gainL == other.gainL && gainR == other.gainR
 
     override fun hashCode(): Int = id.hashCode() * 31 + filters.hashCode() * 7 + balance.hashCode()
 }

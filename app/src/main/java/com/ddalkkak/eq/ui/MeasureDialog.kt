@@ -34,7 +34,8 @@ class Accuracy(val frameMs: Float, val freqs: DoubleArray, val want: DoubleArray
         /** 좌우 밸런스·프리앰프 빼고 PEQ 모양만 (입력 게인은 모든 칸에 같게 곱해져서 모양에 영향 없음) */
         fun compute(p: com.ddalkkak.eq.model.Profile, frameMs: Float): Accuracy {
             val lay = DpModel.BandLayout(frameMs)
-            val prm = EqEngine.render(p.copy(balance = emptyMap(), balancePc = emptyMap(), pcL = null, pcR = null),
+            val prm = EqEngine.render(p.copy(balance = emptyMap(), balancePc = emptyMap(), pcL = null, pcR = null,
+                filtersL = emptyList(), filtersR = emptyList(), gainL = 0.0, gainR = 0.0),
                 true, false, false, false, lay, AppState.fir(p))
             val g = DpModel.binGains(prm.cutoffs, prm.bandsL, lay.n, lay.fs)
             val f = geomspace(20.0, 18000.0, 48)

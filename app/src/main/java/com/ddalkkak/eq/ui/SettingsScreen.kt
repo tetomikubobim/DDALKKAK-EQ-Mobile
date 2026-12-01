@@ -234,7 +234,7 @@ fun SettingsScreen(modifier: Modifier, onOpenLink: () -> Unit) {
             KeyValue("DUMP 권한", if (hasDump) "있음" else "없음", if (hasDump) C.Green else C.Orange)
             if (!hasDump) {
                 Hint("유튜브처럼 재생을 알려 주지 않는 앱에도 걸려면 필요해요 (한 번 주면 계속 유지).")
-                More("권한 주는 법") { DumpGuide() }
+                More("권한 주는 법") { DumpGuide(resumeTick) }
             }
             VSpace(6)
             if (log.isEmpty()) {
@@ -404,28 +404,62 @@ private fun LinkRow(label: String, url: String) {
     }
 }
 
-/** DUMP 권한 주는 법 (PC 프로그램 / adb / 폰만으로) */
+/** 시스템 설정 화면 열기 (기기에 없으면 일반 설정으로) */
+private fun openSettings(ctx: android.content.Context, action: String) {
+    runCatching { ctx.startActivity(android.content.Intent(action).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        .onFailure { runCatching { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_SETTINGS)) } }
+}
+
+private fun globalOn(ctx: android.content.Context, key: String): Boolean =
+    runCatching { android.provider.Settings.Global.getInt(ctx.contentResolver, key, 0) == 1 }.getOrDefault(false)
+
+/** 단계 한 줄: ✔/번호 + 설명 + 바로가기 버튼 */
 @Composable
-fun DumpGuide() {
+private fun Step(n: Int, done: Boolean, text: String, button: String? = null, onClick: () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(if (done) "✔" else "$n", color = if (done) C.Green else C.Text2, fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(end = 8.dp))
+        Text(text, fontSize = 13.sp, color = if (done) C.Text2 else C.Text, modifier = Modifier.weight(1f))
+        if (button != null) TextButton(onClick) { Text(button, color = C.Accent, fontSize = 13.sp) }
+    }
+}
+
+/** DUMP 권한 주는 법 (PC 프로그램 / adb / 폰만으로). tick: 설정 화면에서 돌아올 때마다 상태 다시 읽기 */
+@Composable
+fun DumpGuide(tick: Int = 0) {
     val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+    val ctx = LocalContext.current
     val nl = "\n"
+    val devOn = remember(tick) { globalOn(ctx, android.provider.Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) }
+    val usbOn = remember(tick) { globalOn(ctx, android.provider.Settings.Global.ADB_ENABLED) }
+    val wifiOn = remember(tick) { globalOn(ctx, "adb_wifi_enabled") }
     Text("PC 프로그램으로 (쉬움)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-    Hint(listOf(
-        "1. 설정 → 휴대전화 정보 → 소프트웨어 정보 → '빌드번호' 7번 눌러 개발자 옵션 켜기",
-        "2. 개발자 옵션 → 'USB 디버깅' 켜고 PC 에 연결 → 폰에서 허용",
-        "3. PC 프로그램 → 내보내기 탭 → '📱 폰으로 보내기' → '폰 권한 설정'",
-    ).joinToString(nl))
+    Step(1, devOn, "개발자 옵션 켜기: 휴대전화 정보 → 소프트웨어 정보 → '빌드번호' 7번 누르기",
+        if (devOn) null else "열기") { openSettings(ctx, android.provider.Settings.ACTION_DEVICE_INFO_SETTINGS) }
+    Step(2, usbOn, "개발자 옵션 → 'USB 디버깅' 켜기", if (devOn && !usbOn) "열기" else null) {
+        openSettings(ctx, android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+    }
+    Step(3, false, "PC 에 USB 로 연결 → 폰에 뜨는 'USB 디버깅 허용'에서 허용 (화면 잠금을 풀어 둬요)")
+    Step(4, false, "PC 프로그램 → 내보내기 탭 → '📱 폰으로 보내기' → '폰 권한 설정'")
+    Hint("데이터 케이블이어야 해요 (충전 전용 케이블이면 PC 에서 폰이 안 보여요). 끝나면 USB 디버깅은 꺼도 돼요.")
     VSpace(8)
     Text("adb 를 직접 쓴다면", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     Text(DUMP_CMD, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = C.Text)
     TextButton({ clip.setText(androidx.compose.ui.text.AnnotatedString(DUMP_CMD)) }) { Text("명령 복사", color = C.Accent) }
     Text("PC 없이 폰만으로 (안드로이드 11+, 와이파이 필요)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-    Hint(listOf(
-        "1. Termux 설치 (F-Droid 또는 GitHub 판. 플레이 스토어 판은 안 돼요)",
-        "2. 화면 분할로 Termux 와 [개발자 옵션 → 무선 디버깅] 을 같이 띄우고 무선 디버깅 켜기",
-        "3. '페어링 코드로 기기 페어링'의 포트·6자리 코드로 아래 2번째 줄 (창이 닫히면 코드가 바뀌어요)",
-        "4. 무선 디버깅 첫 화면의 포트(페어링 포트와 달라요)로 3번째 줄 → 마지막 줄",
-    ).joinToString(nl))
+    val termux = remember(tick) { runCatching { ctx.packageManager.getPackageInfo("com.termux", 0); true }.getOrDefault(false) }
+    Step(1, devOn, "개발자 옵션 켜기 (위 1번과 같아요)", if (devOn) null else "열기") {
+        openSettings(ctx, android.provider.Settings.ACTION_DEVICE_INFO_SETTINGS)
+    }
+    Step(2, termux, "Termux 설치 (F-Droid 판. 플레이 스토어 판은 오래돼서 안 돼요)", if (termux) null else "받기") {
+        runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
+            android.net.Uri.parse("https://f-droid.org/packages/com.termux/"))) }
+    }
+    Step(3, wifiOn, "개발자 옵션 → '무선 디버깅' 켜기 (Termux 와 화면 분할로 띄워 두기)", if (devOn && !wifiOn) "열기" else null) {
+        openSettings(ctx, android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+    }
+    Step(4, false, "무선 디버깅 → '페어링 코드로 기기 페어링'의 포트 · 6자리 코드로 아래 2번째 줄 (창이 닫히면 코드가 바뀌어요)")
+    Step(5, false, "무선 디버깅 첫 화면의 포트(페어링 포트와 달라요)로 3번째 줄 → 마지막 줄")
     VSpace(4)
     Text(TERMUX_CMD, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = C.Text)
     TextButton({ clip.setText(androidx.compose.ui.text.AnnotatedString(TERMUX_CMD)) }) { Text("명령 복사", color = C.Accent) }
