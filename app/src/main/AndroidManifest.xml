@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- EQ 정확도 측정(폰 출력 신호를 봄) · 컨볼루션 모드(재생 캡처). 마이크 녹음은 안 함 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 선택: 'adb shell pm grant com.ddalkkak.eq android.permission.DUMP' 로 주면 세션 번호가 가려진 기기에서도 재생 앱을 찾음 -->
+    <uses-permission android:name="android.permission.DUMP" tools:ignore="ProtectedPermissions" />
+    <!-- GitHub 릴리스로 자기 자신 업데이트 (설정 → 업데이트) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+
+    <queries>
+        <!-- 재생 앱 이름 표시 (런처에 있는 앱) -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+        </intent>
+        <!-- 충돌할 수 있는 EQ 앱 감지 -->
+        <package android:name="com.maxmpz.equalizer" />
+        <package android:name="com.pittvandewitt.wavelet" />
+        <package android:name="me.timschneeberger.rootlessjamesdsp" />
+        <package android:name="james.dsp" />
+        <package android:name="com.pittvandewitt.viperfx" />
+        <package android:name="com.vipercn.viper4android_v2" />
+        <package android:name="com.devdnua.equalizer.free" />
+        <package android:name="com.devdnua.equalizer" />
+        <package android:name="com.djit.equalizerplusforandroidfree" />
+        <intent>
+            <action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="딸깍 EQ"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Ddalkkak">
+
+        <activity
+            android:name=".ui.MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- 시스템·재생 앱의 '이퀄라이저' 메뉴로 열림. 이게 있어야 EQ 앱으로 보고 세션을 알려 주는 재생 앱이 있음 -->
+            <intent-filter>
+                <action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.CATEGORY_CONTENT_MUSIC" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".engine.EqService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse|mediaProjection">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="System-wide audio equalizer that attaches DynamicsProcessing to playback sessions" />
+        </service>
+
+        <!-- 재부팅 뒤 자동 시작 (설정에서 끌 수 있음) -->
+        <receiver
+            android:name=".engine.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 업데이트 설치 결과 (PackageInstaller) -->
+        <receiver
+            android:name=".engine.UpdateReceiver"
+            android:exported="false" />
+
+        <!-- 빠른 설정(상단 바) 타일: 한 번 눌러 켜고 끔 -->
+        <service
+            android:name=".engine.EqTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_face"
+            android:label="딸깍 EQ"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+        </service>
+
+        <!-- QR 스캐너 모듈을 설치할 때 미리 받아 둠 -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="barcode_ui" />
+    </application>
+</manifest>

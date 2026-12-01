@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- PC 연동은 같은 와이파이의 평문 HTTP. IP 대역 단위 허용이 안 돼서 전체 허용하고,
+     코드(LinkClient.isPrivate)에서 사설 IPv4 가 아니면 요청하지 않음 -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

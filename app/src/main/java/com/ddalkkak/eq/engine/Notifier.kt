@@ -1,0 +1,63 @@
+package com.ddalkkak.eq.engine
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.widget.RemoteViews
+import com.ddalkkak.eq.R
+import com.ddalkkak.eq.ui.MainActivity
+
+/**
+ * 알림: 켜짐 = 달리는 그림 + '끄기' (포그라운드 서비스 알림), 꺼짐 = 자는 그림 + '켜기' (일반 알림).
+ * 서비스가 멈추면 그 알림은 시스템이 지우므로 꺼짐 알림은 번호를 따로 씀.
+ */
+object Notifier {
+    const val CHANNEL = "eq"
+    const val CHANNEL_QUIET = "eq_quiet"      // 상태 표시줄 아이콘 숨김 (중요도 최소)
+    const val ID_ON = 1
+    const val ID_OFF = 2
+    const val ACTION_STOP = "com.ddalkkak.eq.STOP"
+    const val ACTION_START = "com.ddalkkak.eq.START"
+
+    private fun channel(ctx: Context): String {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "EQ 상태", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CHANNEL_QUIET, "EQ 상태 (아이콘 숨김)", NotificationManager.IMPORTANCE_MIN))
+        return if (AppState.hideIcon.value) CHANNEL_QUIET else CHANNEL
+    }
+
+    fun build(ctx: Context, on: Boolean, profile: String): Notification {
+        val ch = channel(ctx)
+        val open = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val act = PendingIntent.getService(ctx, if (on) 1 else 2,
+            Intent(ctx, EqService::class.java).setAction(if (on) ACTION_STOP else ACTION_START), PendingIntent.FLAG_IMMUTABLE)
+        val title = if (on) "딸깍 EQ가 켜져 있어요!" else "딸깍 EQ가 쉬는 중이에요"
+        val text = if (on) profile else "쿨쿨… 켜려면 '켜기'"
+        val rv = RemoteViews(ctx.packageName, R.layout.notif_eq).apply {
+            setImageViewResource(R.id.img, if (on) R.drawable.eq_on else R.drawable.eq_off)
+            setTextViewText(R.id.title, title)
+            setTextViewText(R.id.text, text)
+        }
+        return Notification.Builder(ctx, ch)
+            .setSmallIcon(R.drawable.ic_stat_face)
+            .setStyle(Notification.DecoratedCustomViewStyle())
+            .setCustomContentView(rv)
+            .setCustomBigContentView(rv)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setContentIntent(open)
+            .setOngoing(on)
+            .setShowWhen(false)
+            .addAction(Notification.Action.Builder(null, if (on) "끄기" else "켜기", act).build())
+            .build()
+    }
+
+    /** 꺼짐 알림 보이기 / 지우기 (켜짐 알림은 서비스가 띄움) */
+    fun showOff(ctx: Context, show: Boolean) {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        if (show) nm.notify(ID_OFF, build(ctx, false, "")) else nm.cancel(ID_OFF)
+    }
+}

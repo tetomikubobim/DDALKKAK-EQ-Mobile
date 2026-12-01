@@ -1,0 +1,329 @@
+package com.ddalkkak.eq.engine
+
+import android.content.Context
+import android.content.Intent
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.ContextCompat
+import com.ddalkkak.eq.link.LinkClient
+import com.ddalkkak.eq.model.Pairing
+import com.ddalkkak.eq.model.Profile
+import com.ddalkkak.eq.model.Store
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+data class OutputDevice(val key: String, val name: String, val type: Int)
+
+/** 앱 전체 상태 (화면 · 서비스가 같이 봄). */
+object AppState {
+    lateinit var store: Store
+        private set
+    private lateinit var app: Context
+
+    private val _profiles = MutableStateFlow<List<Profile>>(emptyList())
+    val profiles: StateFlow<List<Profile>> = _profiles.asStateFlow()
+    private val _activeId = MutableStateFlow<String?>(null)
+    val activeId: StateFlow<String?> = _activeId.asStateFlow()
+    private val _enabled = MutableStateFlow(false)
+    val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
+    /** 꺼짐 비교 모드 (음량 맞춤). bypass = 지금 원음 쪽을 듣는 중 */
+    val compare = MutableStateFlow(false)
+    val bypass = MutableStateFlow(false)
+    private val _attachMode = MutableStateFlow("session")
+    val attachMode: StateFlow<String> = _attachMode.asStateFlow()
+    private val _output = MutableStateFlow<OutputDevice?>(null)
+    val output: StateFlow<OutputDevice?> = _output.asStateFlow()
+    private val _deviceMap = MutableStateFlow<Map<String, String>>(emptyMap())
+    val deviceMap: StateFlow<Map<String, String>> = _deviceMap.asStateFlow()
+    private val _autoSwitch = MutableStateFlow(true)
+    val autoSwitch: StateFlow<Boolean> = _autoSwitch.asStateFlow()
+    private val _bootStart = MutableStateFlow(true)
+    val bootStart: StateFlow<Boolean> = _bootStart.asStateFlow()
+    private val _limiter = MutableStateFlow(true)
+    val limiter: StateFlow<Boolean> = _limiter.asStateFlow()
+    private val _dpFrameMs = MutableStateFlow(20f)
+    val dpFrameMs: StateFlow<Float> = _dpFrameMs.asStateFlow()
+    private val _processing = MutableStateFlow(true)
+    val processing: StateFlow<Boolean> = _processing.asStateFlow()
+    private val _hideIcon = MutableStateFlow(false)
+    val hideIcon: StateFlow<Boolean> = _hideIcon.asStateFlow()
+    private val _excludedApps = MutableStateFlow<Set<String>>(emptySet())
+    val excludedApps: StateFlow<Set<String>> = _excludedApps.asStateFlow()
+    private val _seenApps = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val seenApps: StateFlow<Map<String, Long>> = _seenApps.asStateFlow()
+    /** 서비스가 보는 지금 재생 세션 → 패키지, 그중 EQ 를 붙인 세션 */
+    val liveSessions = MutableStateFlow<Map<Int, String>>(emptyMap())
+    val attachedSessions = MutableStateFlow<Set<Int>>(emptySet())
+    private val _pairing = MutableStateFlow<Pairing?>(null)
+    val pairing: StateFlow<Pairing?> = _pairing.asStateFlow()
+    /** 서비스가 붙인 세션 수 (화면 표시용) */
+    val sessionCount = MutableStateFlow(0)
+    val serviceRunning = MutableStateFlow(false)
+    /** 컨볼루션 모드가 지금 동작 중인지 (캡처 동의를 받아 시작했을 때만) · 캡처 입력 크기 (진단) */
+    val convRunning = MutableStateFlow(false)
+    private val _noCaptureApps = MutableStateFlow<Set<String>>(emptySet())
+    val noCaptureApps: StateFlow<Set<String>> = _noCaptureApps.asStateFlow()
+    val convInputRms = MutableStateFlow(0f)
+    /** 세션을 직접 찾는 방법 (진단) */
+    val detectMethod = MutableStateFlow("-")
+    /** 이 앱이 직접 재생하는 세션 (좌우 밸런스 노이즈) — 서비스가 따로 붙이지 않게 */
+    val ownSessions: MutableSet<Int> = java.util.Collections.synchronizedSet(HashSet())
+
+    /** 세션 진단 기록 (최근 30개): 어느 앱이 세션을 알려 왔고 붙였는지 */
+    data class SessionEvent(val time: Long, val pkg: String, val session: Int, val what: String, val result: String)
+    val sessionLog = MutableStateFlow<List<SessionEvent>>(emptyList())
+
+    fun logSession(pkg: String, session: Int, what: String, result: String) {
+        sessionLog.value = (listOf(SessionEvent(System.currentTimeMillis(), pkg, session, what, result)) + sessionLog.value).take(30)
+    }
+
+    private var inited = false
+
+    fun init(ctx: Context) {
+        if (inited) return
+        inited = true
+        app = ctx.applicationContext
+        store = Store(app)
+        loadFromStore()
+        val am = app.getSystemService(AudioManager::class.java)
+        am.registerAudioDeviceCallback(object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>?) = refreshOutput()
+            override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>?) = refreshOutput()
+        }, Handler(Looper.getMainLooper()))
+        refreshOutput()
+        if (_enabled.value) startService() else Notifier.showOff(app, true)
+    }
+
+    /** 저장된 값 → 상태 (처음 · 백업 복원 뒤) */
+    private fun loadFromStore() {
+        _profiles.value = store.loadProfiles()
+        _activeId.value = store.activeId
+        _enabled.value = store.enabled
+        _attachMode.value = store.attachMode
+        _deviceMap.value = store.deviceMap
+        _autoSwitch.value = store.autoSwitch
+        _bootStart.value = store.bootStart
+        _limiter.value = store.limiter
+        _processing.value = store.processing
+        _dpFrameMs.value = store.dpFrameMs
+        _hideIcon.value = store.hideIcon
+        _excludedApps.value = store.excludedApps
+        _seenApps.value = store.seenApps
+        _noCaptureApps.value = store.noCaptureApps
+        _pairing.value = store.pairing
+        _autoUpdate.value = store.autoUpdate
+    }
+
+    /** 백업 복원 뒤: 파일·설정을 다시 읽어 화면·엔진에 반영 */
+    fun reload() {
+        loadFromStore()
+        if (_profiles.value.none { it.id == _activeId.value }) setActive(_profiles.value.firstOrNull()?.id)
+    }
+
+    private val _autoUpdate = MutableStateFlow(false)
+    val autoUpdate: StateFlow<Boolean> = _autoUpdate.asStateFlow()
+    fun setAutoUpdate(on: Boolean) { _autoUpdate.value = on; store.autoUpdate = on }
+
+    val active: Profile? get() = _profiles.value.firstOrNull { it.id == _activeId.value }
+
+    // ----- 프로필 -----
+    fun upsert(p: Profile) {
+        store.save(p)
+        _profiles.value = (_profiles.value.filter { it.id != p.id } + p).sortedBy { it.name }
+    }
+
+    fun delete(p: Profile) {
+        store.delete(p)
+        _profiles.value = _profiles.value.filter { it.id != p.id }
+        if (_activeId.value == p.id) setActive(null)
+        setDeviceMap(_deviceMap.value.filterValues { it != p.id })
+    }
+
+    fun setActive(id: String?) {
+        _activeId.value = id
+        store.activeId = id
+    }
+
+    fun setEnabled(on: Boolean) {
+        _enabled.value = on
+        store.enabled = on
+        if (!on) { compare.value = false; bypass.value = false }
+        if (on) startService() else app.stopService(Intent(app, EqService::class.java))
+        Notifier.showOff(app, !on)          // 꺼지면 '쉬는 중' 알림 (켜짐 알림은 서비스가)
+        EqTileService.refresh(app)
+    }
+
+    fun setAttachMode(mode: String) {
+        _attachMode.value = mode
+        store.attachMode = mode
+    }
+
+    // ----- 출력 기기별 자동 전환 -----
+    fun setDeviceMap(m: Map<String, String>) {
+        _deviceMap.value = m
+        store.deviceMap = m
+    }
+
+    fun setBootStart(on: Boolean) { _bootStart.value = on; store.bootStart = on }
+
+    fun setLimiter(on: Boolean) { _limiter.value = on; store.limiter = on }
+
+    fun setProcessing(on: Boolean) { _processing.value = on; store.processing = on }
+
+    fun setDpFrameMs(v: Float) { _dpFrameMs.value = v; store.dpFrameMs = v }
+
+    fun setHideIcon(on: Boolean) {
+        _hideIcon.value = on; store.hideIcon = on
+        if (!_enabled.value) Notifier.showOff(app, true)       // 꺼짐 알림도 바로 다시 (켜짐 알림은 서비스가)
+    }
+
+    fun setAppExcluded(pkg: String, excluded: Boolean) {
+        _excludedApps.value = if (excluded) _excludedApps.value + pkg else _excludedApps.value - pkg
+        store.excludedApps = _excludedApps.value
+    }
+
+    fun markNoCapture(pkg: String, no: Boolean) {
+        _noCaptureApps.value = if (no) _noCaptureApps.value + pkg else _noCaptureApps.value - pkg
+        store.noCaptureApps = _noCaptureApps.value
+    }
+
+    fun forgetApp(pkg: String) {
+        _seenApps.value = _seenApps.value - pkg
+        store.seenApps = _seenApps.value
+        setAppExcluded(pkg, false)
+    }
+
+    /** 재생 앱을 인식했을 때 (목록에 남김). 저장은 가끔만 (1분에 한 번) */
+    fun markSeen(pkg: String) {
+        val now = System.currentTimeMillis()
+        val prev = _seenApps.value[pkg]
+        _seenApps.value = _seenApps.value + (pkg to now)
+        if (prev == null || now - prev > 60_000) store.seenApps = _seenApps.value
+    }
+
+    fun setAutoSwitch(on: Boolean) {
+        _autoSwitch.value = on
+        store.autoSwitch = on
+        if (on) _output.value?.let { od -> _deviceMap.value[od.key]?.let { id -> if (_profiles.value.any { it.id == id }) setActive(id) } }
+    }
+
+    fun linkCurrentDevice(profileId: String) {
+        val d = _output.value ?: return
+        setDeviceMap(_deviceMap.value + (d.key to profileId))
+    }
+
+    fun unlinkDevice(key: String) = setDeviceMap(_deviceMap.value - key)
+
+    private val PRIORITY = listOf(
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET,
+        AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET,
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+    )
+
+    private fun typeName(t: Int) = when (t) {
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET -> "블루투스"
+        AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> "USB"
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET -> "유선"
+        else -> "폰 스피커"
+    }
+
+    private fun refreshOutput() {
+        val am = app.getSystemService(AudioManager::class.java)
+        val outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val d = PRIORITY.firstNotNullOfOrNull { t -> outs.firstOrNull { it.type == t } } ?: return
+        val pn = d.productName?.toString().orEmpty()
+        val name = if (d.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER || pn.isBlank()) typeName(d.type) else "${typeName(d.type)} · $pn"
+        val od = OutputDevice("${d.type}:$pn", name, d.type)
+        if (od == _output.value) return
+        _output.value = od
+        if (_autoSwitch.value) _deviceMap.value[od.key]?.let { id -> if (_profiles.value.any { it.id == id }) setActive(id) }
+    }
+
+    /** 출력 기기 키 → 화면 이름 (예: "블루투스 · WH-1000XM5") */
+    fun deviceLabel(key: String): String {
+        val type = key.substringBefore(':').toIntOrNull() ?: -1
+        val pn = key.substringAfter(':')
+        return if (pn.isBlank()) typeName(type) else "${typeName(type)} · $pn"
+    }
+
+    // ----- 폰에서 만드는 프리셋 -----
+    fun newLocalId(): String = "local_" + java.util.UUID.randomUUID().toString().take(8)
+
+    fun createBlank(name: String): Profile {
+        val p = Profile(id = newLocalId(), name = name, kind = "", targetLabel = "")
+        upsert(p)
+        return p
+    }
+
+    /** 복제본은 폰 프리셋 (PC 에서 다시 받아도 안 덮어씀). 그래프용 측정치·타겟은 그대로. */
+    fun duplicate(src: Profile, name: String): Profile {
+        val p = src.copy(id = newLocalId(), name = name, pcId = null, pcCreated = null, filtersFromPc = emptyList(),
+            balancePc = emptyMap(), pcL = null, pcR = null, irRates = emptyList())
+        if (src.hasFir) runCatching { store.firFile(src.id).copyTo(store.firFile(p.id), overwrite = true) }
+        upsert(p)
+        return p
+    }
+
+    // ----- PC 연동 -----
+    fun setPairing(p: Pairing?) {
+        _pairing.value = p
+        store.pairing = p
+    }
+
+    /** 받은 묶음 저장. 같은 프로필이 있으면 덮어씀 (폰에서 고친 내용은 호출 전에 확인). */
+    fun importReceived(r: LinkClient.Received): Profile {
+        val p = Profile.fromBundle(r.bundle, r.pairing.pcId)
+        for ((rate, bytes) in r.irs) store.irFile(p.id, rate).writeBytes(bytes)
+        upsert(p)
+        setPairing(r.pairing)
+        if (_activeId.value == null) setActive(p.id)
+        return p
+    }
+
+    // ----- 사용자 FIR -----
+    private val firCache = HashMap<String, Pair<Long, com.ddalkkak.eq.dsp.FirData>>()
+
+    /** 프로필의 FIR (없거나 못 읽으면 null). 파일을 한 번 읽어 두고, 다시 가져오면(firRev) 새로 읽음 */
+    @Synchronized
+    fun fir(p: Profile?): com.ddalkkak.eq.dsp.FirData? {
+        if (p == null || !p.hasFir) return null
+        firCache[p.id]?.let { (rev, d) -> if (rev == p.firRev) return d }
+        val f = store.firFile(p.id)
+        if (!f.exists()) return null
+        val d = runCatching { com.ddalkkak.eq.dsp.Fir.parse(f.readBytes()).data }.getOrNull() ?: return null
+        firCache[p.id] = p.firRev to d
+        return d
+    }
+
+    /** wav → 이 프로필의 FIR. 게인은 가장 큰 증폭만큼 낮춘 값 (클리핑 방지). 안내 문구 반환 */
+    fun importFir(p: Profile, displayName: String, bytes: ByteArray, mode: String = p.firMode): String {
+        val r = com.ddalkkak.eq.dsp.Fir.parse(bytes)
+        store.firFile(p.id).writeBytes(com.ddalkkak.eq.dsp.Fir.toWav(r.data))
+        val gain = -kotlin.math.round(maxOf(0.0, r.data.peakDb()) * 10) / 10 + 0.0     // +0.0: -0 대신 0
+        val np = p.copy(firName = displayName, firMode = mode, firGainDb = gain, firRev = System.currentTimeMillis())
+        synchronized(this) { firCache[np.id] = np.firRev to r.data }
+        upsert(np)
+        val lines = ArrayList<String>()
+        lines += "${r.data.taps} 탭 · " + (if (r.data.stereo) "스테레오" else "모노") +
+            (if (r.srcRate != com.ddalkkak.eq.dsp.Fir.FS) " · ${r.srcRate} Hz → 48 kHz 로 바꿈" else " · 48 kHz")
+        if (r.truncated) lines += "${r.srcTaps} 탭 중 앞 ${com.ddalkkak.eq.dsp.Fir.MAX_TAPS} 탭만 써요"
+        if (gain < 0) lines += "클리핑 방지로 게인 ${"%.1f".format(gain)} dB"
+        val lat = r.data.latencyMs()
+        if (lat > 2) lines += "FIR 자체 지연 약 ${"%.0f".format(lat)} ms (선형 위상)"
+        return lines.joinToString(". ")
+    }
+
+    fun removeFir(p: Profile) {
+        store.firFile(p.id).delete()
+        synchronized(this) { firCache.remove(p.id) }
+        upsert(p.copy(firName = "", firRev = 0, firGainDb = 0.0))
+    }
+
+    private fun startService() {
+        ContextCompat.startForegroundService(app, Intent(app, EqService::class.java))
+    }
+}
