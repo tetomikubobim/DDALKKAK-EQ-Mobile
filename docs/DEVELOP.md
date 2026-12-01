@@ -12,8 +12,8 @@ gradlew testDebugUnitTest      # PC 와 같은 계산인지 (app/src/test/resour
 배포 서명 키는 `keystore/` (저장소에 안 올림). 없으면 release 도 디버그 키로 서명됨.
 
 릴리스 (앱 안 업데이트가 찾는 것):
-1. `app/build.gradle.kts` 의 `versionCode` +1, `versionName` 올림 (예: 0.2.0)
-2. `gradlew assembleRelease` → GitHub 릴리스 태그 `v0.2.0` 에 `app-release.apk` 를 붙여 올림 (초안·프리릴리스는 안 찾음)
+1. `app/build.gradle.kts` 의 `versionName` 올리고 `versionCode` 를 주*10000 + 부*100 + 수 로 (예: 1.0.1 → 10001)
+2. `gradlew assembleRelease` → GitHub 릴리스 태그 `v1.0.1` 에 `DDALKKAK_EQ_Mobile_v1.0.1.apk` (이름은 .apk 로 끝나면 아무거나)를 붙여 올림 (초안·프리릴리스는 안 찾음)
 3. **항상 같은 키로 서명**해야 업데이트가 됨. 디버그 빌드로 깔린 폰은 한 번 백업 → 삭제 → 설치 → 복원
 **키 파일과 `keystore.properties`(비밀번호)를 잃으면 업데이트를 낼 수 없으니 따로 백업.**
 `golden.json` 은 PC 저장소의 `docs/mobile/golden.json` 을 복사한 것 (PC 쪽 계산이 바뀌면 다시 복사).

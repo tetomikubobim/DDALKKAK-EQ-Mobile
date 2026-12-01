@@ -10,3 +10,6 @@ captures/
 
 # 배포 서명 키 (절대 올리지 말 것 — 따로 백업)
 keystore/
+
+# 릴리스에 올릴 파일 (gradlew assembleRelease 뒤 복사)
+release/
