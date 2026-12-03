@@ -278,10 +278,28 @@ object AppState {
     fun importReceived(r: LinkClient.Received): Profile {
         val p = Profile.fromBundle(r.bundle, r.pairing.pcId)
         for ((rate, bytes) in r.irs) store.irFile(p.id, rate).writeBytes(bytes)
+        for (side in listOf("L", "R")) {
+            val f = store.reverbFile(p.id, side)
+            r.reverb[side]?.let { f.writeBytes(it) } ?: f.delete()
+        }
         upsert(p)
         setPairing(r.pairing)
         if (_activeId.value == null) setActive(p.id)
         return p
+    }
+
+    // ----- 리버브 (PC 가 보낸 FIR) -----
+    /** 프로필의 리버브 FIR (fromL, fromR). 없거나 못 읽으면 null */
+    @Synchronized
+    fun reverbIrs(p: Profile?): Pair<List<FloatArray>, List<FloatArray>>? {
+        if (p == null || !p.hasReverb) return null
+        val parts = listOf("L", "R").map { side ->
+            val f = store.reverbFile(p.id, side)
+            if (!f.exists()) return null
+            runCatching { com.ddalkkak.eq.dsp.Fir.parse(f.readBytes()).data.channels }.getOrNull() ?: return null
+        }
+        if (parts.any { it.size < 2 }) return null
+        return parts[0] to parts[1]
     }
 
     // ----- 사용자 FIR -----

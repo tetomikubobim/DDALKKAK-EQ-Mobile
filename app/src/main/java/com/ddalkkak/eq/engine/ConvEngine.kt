@@ -10,6 +10,8 @@ import android.media.AudioTrack
 import android.media.projection.MediaProjection
 import android.util.Log
 import com.ddalkkak.eq.dsp.Convolver
+import com.ddalkkak.eq.dsp.SpatialIir
+import com.ddalkkak.eq.dsp.SpatialModel
 import kotlin.math.sqrt
 
 /**
@@ -18,6 +20,7 @@ import kotlin.math.sqrt
  * 캡처는 효과 '전' 소리라 음소거와 상관없이 원음이 들어옴.
  * - 캡처를 막아 둔 앱(allowAudioPlaybackCapture=false)은 캡처가 안 되므로 '재생 앱별 EQ'에서 제외해야 소리가 남
  * - 제외한 앱은 캡처에서도 빼서(excludeUid) 원래대로 들림
+ * - HRTF 크로스피드(IIR, 좌우 섞기)·리버브(FIR)는 컨볼루션 앞에서: 캡처 → 크로스피드 (+ 리버브) → IR(PEQ·좌우·프리앰프) → 재생
  */
 class ConvEngine(private val ctx: Context, private val projection: MediaProjection) {
     private val fs = 48000
@@ -33,7 +36,21 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
 
     val outputSession: Int get() = track?.audioSessionId ?: 0
 
+    @Volatile private var spatial: SpatialIir? = null
+
     fun setIr(irs: List<FloatArray>) { conv = Convolver(irs, block) }
+
+    @Volatile private var reverb: com.ddalkkak.eq.dsp.Reverb? = null
+    private var reverbKey: Any? = null
+    private val dry = FloatArray(block * 2)
+
+    /** 크로스피드 켜기 (null = 끔). 같은 모델이면 상태를 유지. reverb: (fromL, fromR) FIR, key 가 같으면 그대로 */
+    fun setSpatial(m: SpatialModel?, reverbIrs: Pair<List<FloatArray>, List<FloatArray>>? = null, key: Any? = null) {
+        if (m == null) { spatial = null; reverb = null; reverbKey = null; return }
+        if (spatial?.model != m) spatial = SpatialIir(m, fs)
+        if (reverbIrs == null) { reverb = null; reverbKey = null }
+        else if (reverb == null || key != reverbKey) { reverb = com.ddalkkak.eq.dsp.Reverb(reverbIrs.first, reverbIrs.second, block); reverbKey = key }
+    }
 
     @SuppressLint("MissingPermission")
     fun start(excludedUids: Collection<Int>) {
@@ -84,6 +101,13 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
             if (cnt >= fs) {
                 inputRms = sqrt(acc / cnt).toFloat(); acc = 0.0; cnt = 0
                 Log.d("ConvEngine", "캡처 RMS %.5f".format(inputRms))
+            }
+            val sp = spatial
+            if (sp != null) {
+                val rv = reverb
+                if (rv != null) inb.copyInto(dry)
+                sp.process(inb, inb)
+                rv?.addTo(dry, inb)
             }
             val c = conv
             if (c == null) inb.copyInto(outb) else c.process(inb, outb)

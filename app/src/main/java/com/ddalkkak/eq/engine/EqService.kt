@@ -164,6 +164,7 @@ class EqService : Service() {
                 val c = conv ?: return@collect
                 val p = a?.get(0) as com.ddalkkak.eq.model.Profile? ?: return@collect
                 c.setIr(convIr(p, a[1] as Boolean, a[2] as Boolean))
+                applySpatial(c, p, a[1] as Boolean, a[2] as Boolean)
             }
         }
         scope.launch {
@@ -262,17 +263,28 @@ class EqService : Service() {
         runCatching { packageManager.getPackageUid(it, 0) }.getOrNull()
     }
 
-    /** 컨볼루션 IR: PEQ + 좌우 + 프리앰프 (비교 모드면 음량 맞춤 게인, 원음 쪽은 델타 IR) */
+    /** 크로스피드·리버브 (원음 비교 중이면 끔) */
+    private fun applySpatial(c: ConvEngine, p: com.ddalkkak.eq.model.Profile, compare: Boolean, bypass: Boolean) {
+        if (!p.spatialActive || (compare && bypass)) { c.setSpatial(null); return }
+        val rv = if (p.reverbActive) AppState.reverbIrs(p) else null
+        c.setSpatial(p.spatial, rv, if (rv != null) p.id + "_" + p.pcCreated else null)
+    }
+
+    /** 컨볼루션 IR: PEQ + 좌우 + 프리앰프 (비교 모드면 음량 맞춤 게인, 원음 쪽은 델타 IR).
+     *  크로스피드(+리버브)를 쓰면 그게 더할 수 있는 만큼(headroom) 프리앰프를 더 내림 */
     private fun convIr(p: com.ddalkkak.eq.model.Profile, compare: Boolean, bypass: Boolean): List<FloatArray> {
-        val off = if (compare) com.ddalkkak.eq.dsp.Eq.compareGains(p.loudnessOffsetDb()) else 0.0 to 0.0
+        // 크로스피드를 쓰면 프리앰프를 더 내림 → 꺼짐 비교 음량도 그 프리앰프 기준으로
+        val pre = p.preamp - p.spatialHeadroomDb
+        val off = if (compare) com.ddalkkak.eq.dsp.Eq.compareGains(com.ddalkkak.eq.dsp.Eq.loudnessOffsetDb(p.filters, pre, p.channels()))
+            else 0.0 to 0.0
         if (compare && bypass) {
             val g = Math.pow(10.0, off.second / 20).toFloat()
             return listOf(FloatArray(512).also { it[0] = g }, FloatArray(512).also { it[0] = g })
         }
-        val fir = AppState.fir(p) ?: return com.ddalkkak.eq.dsp.Convolver.irFor(p.filters, p.preamp + off.first, p.channels())
+        val fir = AppState.fir(p) ?: return com.ddalkkak.eq.dsp.Convolver.irFor(p.filters, pre + off.first, p.channels())
         // 사용자 FIR: (PEQ + 좌우 + 프리앰프 IR) * FIR, 또는 FIR 만이면 (좌우 IR) * FIR
-        val base = if (p.firOnly) com.ddalkkak.eq.dsp.Convolver.irFor(emptyList(), off.first, p.channels())
-            else com.ddalkkak.eq.dsp.Convolver.irFor(p.filters, p.preamp + off.first, p.channels())
+        val base = if (p.firOnly) com.ddalkkak.eq.dsp.Convolver.irFor(emptyList(), off.first - p.spatialHeadroomDb, p.channels())
+            else com.ddalkkak.eq.dsp.Convolver.irFor(p.filters, pre + off.first, p.channels())
         val g = Math.pow(10.0, p.firGainDb / 20).toFloat()
         return base.mapIndexed { c, h ->
             val f = fir.ch(c)
@@ -312,7 +324,10 @@ class EqService : Service() {
             }, android.os.Handler(mainLooper))
             projection = proj
             val c = ConvEngine(this, proj)
-            AppState.active?.let { c.setIr(convIr(it, AppState.compare.value, AppState.bypass.value)) }
+            AppState.active?.let {
+                c.setIr(convIr(it, AppState.compare.value, AppState.bypass.value))
+                applySpatial(c, it, AppState.compare.value, AppState.bypass.value)
+            }
             c.start(excludedUids())
             conv = c
             synchronized(this) { preConvSessions.clear(); preConvSessions += live.keys }

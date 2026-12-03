@@ -134,7 +134,9 @@ object LinkClient {
         }
     }
 
-    data class Received(val pairing: Pairing, val info: JSONObject, val bundle: JSONObject, val irs: Map<Int, ByteArray>)
+    data class Received(val pairing: Pairing, val info: JSONObject, val bundle: JSONObject, val irs: Map<Int, ByteArray>,
+                        /** 리버브 FIR: "L" / "R" → wav (크로스피드를 켜고 보냈을 때만) */
+                        val reverb: Map<String, ByteArray> = emptyMap())
 
     /** 찾고 → 묶음 + IR 받기. */
     fun fetch(p0: Pairing, onStep: (String) -> Unit = {}): Received {
@@ -153,6 +155,11 @@ object LinkClient {
                 irs[c.getInt("rate")] = get(h, p.port, c.getString("path"), p.token)
             }
         }
-        return Received(p, info, bundle, irs)
+        val reverb = LinkedHashMap<String, ByteArray>()
+        bundle.optJSONObject("spatial")?.optJSONObject("reverb")?.let { rv ->
+            onStep("리버브 받는 중…")
+            for (side in listOf("L", "R")) rv.optString("from_$side").ifEmpty { null }?.let { reverb[side] = get(h, p.port, it, p.token) }
+        }
+        return Received(p, info, bundle, irs, reverb)
     }
 }
