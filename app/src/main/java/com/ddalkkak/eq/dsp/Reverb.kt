@@ -13,14 +13,25 @@ class Reverb(fromL: List<FloatArray>, fromR: List<FloatArray>, val block: Int = 
     private val outL = FloatArray(block * 2)
     private val outR = FloatArray(block * 2)
 
-    /** input: 원래 입력 (인터리브 스테레오, block 프레임). out 에 더함 */
-    fun addTo(input: FloatArray, out: FloatArray) {
+    private val sum = FloatArray(block * 2)
+
+    /** input: 원래 입력 (인터리브 스테레오, block 프레임) → 더할 몫 (내부 배열, 다음 호출 전까지 유효) */
+    fun process(input: FloatArray): FloatArray {
         for (i in 0 until block) {
             inL[2 * i] = input[2 * i]; inL[2 * i + 1] = input[2 * i]
             inR[2 * i] = input[2 * i + 1]; inR[2 * i + 1] = input[2 * i + 1]
         }
         cl.process(inL, outL)
         cr.process(inR, outR)
-        for (i in out.indices) out[i] += outL[i] + outR[i]
+        for (i in sum.indices) sum[i] = outL[i] + outR[i]
+        return sum
     }
+
+    /** out 에 더함 */
+    fun addTo(input: FloatArray, out: FloatArray) {
+        val s = process(input)
+        for (i in out.indices) out[i] += s[i]
+    }
+
+    fun reset() { cl.reset(); cr.reset() }
 }

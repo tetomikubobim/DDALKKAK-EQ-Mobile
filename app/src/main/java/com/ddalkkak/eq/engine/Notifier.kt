@@ -21,6 +21,7 @@ object Notifier {
     const val ID_OFF = 2
     const val ACTION_STOP = "com.ddalkkak.eq.STOP"
     const val ACTION_START = "com.ddalkkak.eq.START"
+    const val ACTION_SPATIAL = "com.ddalkkak.eq.SPATIAL"
 
     private fun channel(ctx: Context): String {
         val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -29,7 +30,8 @@ object Notifier {
         return if (AppState.hideIcon.value) CHANNEL_QUIET else CHANNEL
     }
 
-    fun build(ctx: Context, on: Boolean, profile: String): Notification {
+    /** spatial: 크로스피드 버튼 (null = 없음, true = 지금 켜짐 → '크로스피드 끄기') */
+    fun build(ctx: Context, on: Boolean, profile: String, spatial: Boolean? = null): Notification {
         val ch = channel(ctx)
         val open = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val act = PendingIntent.getService(ctx, if (on) 1 else 2,
@@ -41,7 +43,7 @@ object Notifier {
             setTextViewText(R.id.title, title)
             setTextViewText(R.id.text, text)
         }
-        return Notification.Builder(ctx, ch)
+        val b = Notification.Builder(ctx, ch)
             .setSmallIcon(R.drawable.ic_stat_face)
             .setStyle(Notification.DecoratedCustomViewStyle())
             .setCustomContentView(rv)
@@ -52,7 +54,11 @@ object Notifier {
             .setOngoing(on)
             .setShowWhen(false)
             .addAction(Notification.Action.Builder(null, if (on) "끄기" else "켜기", act).build())
-            .build()
+        if (on && spatial != null) {
+            val sp = PendingIntent.getService(ctx, 3, Intent(ctx, EqService::class.java).setAction(ACTION_SPATIAL), PendingIntent.FLAG_IMMUTABLE)
+            b.addAction(Notification.Action.Builder(null, if (spatial) "크로스피드 끄기" else "크로스피드 켜기", sp).build())
+        }
+        return b.build()
     }
 
     /** 꺼짐 알림 보이기 / 지우기 (켜짐 알림은 서비스가 띄움) */

@@ -65,6 +65,8 @@ object AppState {
     val serviceRunning = MutableStateFlow(false)
     /** 컨볼루션 모드가 지금 동작 중인지 (캡처 동의를 받아 시작했을 때만) · 캡처 입력 크기 (진단) */
     val convRunning = MutableStateFlow(false)
+    /** 크로스피드 잠깐 끄고 비교 (프로필 설정은 그대로, 프리앰프도 그대로라 음량이 맞음) */
+    val spatialBypass = MutableStateFlow(false)
     private val _noCaptureApps = MutableStateFlow<Set<String>>(emptySet())
     val noCaptureApps: StateFlow<Set<String>> = _noCaptureApps.asStateFlow()
     val convInputRms = MutableStateFlow(0f)
@@ -264,6 +266,8 @@ object AppState {
         val p = src.copy(id = newLocalId(), name = name, pcId = null, pcCreated = null, filtersFromPc = emptyList(),
             balancePc = emptyMap(), pcL = null, pcR = null, irRates = emptyList())
         if (src.hasFir) runCatching { store.firFile(src.id).copyTo(store.firFile(p.id), overwrite = true) }
+        for (side in store.reverbSides) store.reverbFile(src.id, side).takeIf { it.exists() }
+            ?.let { f -> runCatching { f.copyTo(store.reverbFile(p.id, side), overwrite = true) } }
         upsert(p)
         return p
     }
@@ -278,7 +282,7 @@ object AppState {
     fun importReceived(r: LinkClient.Received): Profile {
         val p = Profile.fromBundle(r.bundle, r.pairing.pcId)
         for ((rate, bytes) in r.irs) store.irFile(p.id, rate).writeBytes(bytes)
-        for (side in listOf("L", "R")) {
+        for (side in store.reverbSides) {
             val f = store.reverbFile(p.id, side)
             r.reverb[side]?.let { f.writeBytes(it) } ?: f.delete()
         }
@@ -288,11 +292,41 @@ object AppState {
         return p
     }
 
-    // ----- 리버브 (PC 가 보낸 FIR) -----
-    /** 프로필의 리버브 FIR (fromL, fromR). 없거나 못 읽으면 null */
+    // ----- 리버브 -----
+    private var roomCache: Triple<String, List<List<FloatArray>>, Any?>? = null       // (id, 100% 방 IR, pcCreated)
+    private var reverbCache: Pair<Any, Pair<List<FloatArray>, List<FloatArray>>>? = null
+
+    /** 리버브 계산 결과를 구분하는 값 (같으면 다시 만들 필요 없음) */
+    fun reverbKey(p: Profile): Any = listOf(p.id, p.pcCreated, if (p.hasRoom) p.roomAmount else -1.0)
+
+    /**
+     * 프로필의 리버브 FIR (fromL, fromR). 없거나 못 읽으면 null.
+     * 100% 방 IR 이 있으면 지금 양으로 계산 (약 0.1초, 결과는 기억), 아니면 PC 가 구운 FIR.
+     */
     @Synchronized
     fun reverbIrs(p: Profile?): Pair<List<FloatArray>, List<FloatArray>>? {
         if (p == null || !p.hasReverb) return null
+        val key = reverbKey(p)
+        reverbCache?.let { (k, v) -> if (k == key) return v }
+        val room = p.spatial?.roomIr
+        val out = if (room != null) {
+            val r100 = roomCache?.takeIf { it.first == p.id && it.third == p.pcCreated }?.second ?: run {
+                val parts = listOf("room_L", "room_R").map { side ->
+                    val f = store.reverbFile(p.id, side)
+                    if (!f.exists()) return null
+                    runCatching { com.ddalkkak.eq.dsp.Fir.parse(f.readBytes()).data.channels }.getOrNull() ?: return null
+                }
+                if (parts.any { it.size < 2 }) return null
+                parts.also { roomCache = Triple(p.id, it, p.pcCreated) }
+            }
+            val ps = com.ddalkkak.eq.dsp.RoomReverb.paths(p.spatial!!, r100, p.roomAmount, room.drrDb, room.drrSpanDb, room.taps)
+            ps[0] to ps[1]
+        } else bakedReverb(p) ?: return null
+        reverbCache = key to out
+        return out
+    }
+
+    private fun bakedReverb(p: Profile): Pair<List<FloatArray>, List<FloatArray>>? {
         val parts = listOf("L", "R").map { side ->
             val f = store.reverbFile(p.id, side)
             if (!f.exists()) return null

@@ -484,30 +484,6 @@ private fun Field(label: String, value: String, error: Boolean, range: String, o
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
 }
 
-/** HRTF 크로스피드 (PC 에서 받은 IIR) · 리버브 추가: 켜기/끄기. 좌우를 섞어서 컨볼루션 모드에서만 걸림 */
-@Composable
-private fun SpatialCard(p: com.ddalkkak.eq.model.Profile) {
-    val convOn by AppState.convRunning.collectAsState()
-    Card {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("앞 ±${"%.0f".format(p.spatial!!.angle)}° 스피커로 듣기", fontSize = 16.sp, modifier = Modifier.weight(1f))
-            Switch(p.spatialOn, { AppState.upsert(p.copy(spatialOn = it)) },
-                colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
-        }
-        if (p.hasReverb) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("리버브 추가", fontSize = 16.sp, modifier = Modifier.weight(1f),
-                    color = if (p.spatialOn) androidx.compose.ui.graphics.Color.Unspecified else C.Gray)
-                Switch(p.reverbOn, { AppState.upsert(p.copy(reverbOn = it)) }, enabled = p.spatialOn,
-                    colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
-            }
-        }
-        Hint("PC 에서 만든 HRTF 크로스피드(5128 머리 측정 HRIR 기반)예요. 좌우 소리를 섞어야 해서 컨볼루션 모드에서만 걸려요." +
-            if (p.hasReverb) " 리버브는 작은 방의 짧은 울림이에요 (켜도 음색은 그대로 맞춤)." else "")
-        if (p.spatialOn && !convOn) Hint("⚠ 지금은 일반 EQ 모드라 안 걸려요. 컨볼루션 모드를 켜 주세요.", C.Orange)
-    }
-}
-
 /** 사용자 FIR (IR wav): 가져오기 · PEQ 에 더해서 / FIR 만 · 게인 · 지우기 */
 @Composable
 private fun FirCard(p: com.ddalkkak.eq.model.Profile) {

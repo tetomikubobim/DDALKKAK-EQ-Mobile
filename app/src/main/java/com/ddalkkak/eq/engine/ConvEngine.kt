@@ -36,20 +36,72 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
 
     val outputSession: Int get() = track?.audioSessionId ?: 0
 
-    @Volatile private var spatial: SpatialIir? = null
 
     fun setIr(irs: List<FloatArray>) { conv = Convolver(irs, block) }
 
-    @Volatile private var reverb: com.ddalkkak.eq.dsp.Reverb? = null
+    // ----- 크로스피드 · 리버브: 다른 스레드가 정하고(want), 오디오 스레드가 부드럽게 따라감 (끊김·딸깍 없이) -----
+    @Volatile private var spWant: SpatialIir? = null
+    @Volatile private var spOn = false
+    @Volatile private var rvWant: com.ddalkkak.eq.dsp.Reverb? = null
     private var reverbKey: Any? = null
+    // 오디오 스레드만
+    private var spCur: SpatialIir? = null
+    private var mix = 0f                     // 0 = 원래(크로스피드 전), 1 = 크로스피드
+    private var rvCur: com.ddalkkak.eq.dsp.Reverb? = null
+    private var rvGain = 0f
+    private var rvOld: com.ddalkkak.eq.dsp.Reverb? = null     // 바뀌기 전 리버브 (줄이면서 끝냄)
+    private var rvOldGain = 0f
+    private val fadeStep = 1f / (0.08f * fs)                  // 80ms
     private val dry = FloatArray(block * 2)
+    private val wet = FloatArray(block * 2)
 
-    /** 크로스피드 켜기 (null = 끔). 같은 모델이면 상태를 유지. reverb: (fromL, fromR) FIR, key 가 같으면 그대로 */
+    /**
+     * 크로스피드 켜기 (null = 끔, 부드럽게 줄임). 같은 모델이면 상태를 유지.
+     * reverb: (fromL, fromR) FIR — key 가 같으면 그대로, 다르면 새 것으로 크로스페이드 (양 바꿀 때)
+     */
     fun setSpatial(m: SpatialModel?, reverbIrs: Pair<List<FloatArray>, List<FloatArray>>? = null, key: Any? = null) {
-        if (m == null) { spatial = null; reverb = null; reverbKey = null; return }
-        if (spatial?.model != m) spatial = SpatialIir(m, fs)
-        if (reverbIrs == null) { reverb = null; reverbKey = null }
-        else if (reverb == null || key != reverbKey) { reverb = com.ddalkkak.eq.dsp.Reverb(reverbIrs.first, reverbIrs.second, block); reverbKey = key }
+        if (m == null) { spOn = false; return }
+        if (spWant?.model != m) spWant = SpatialIir(m, fs)
+        if (reverbIrs == null) { rvWant = null; reverbKey = null }
+        else if (rvWant == null || key != reverbKey) { rvWant = com.ddalkkak.eq.dsp.Reverb(reverbIrs.first, reverbIrs.second, block); reverbKey = key }
+        spOn = true
+    }
+
+    /** 크로스피드(+리버브)를 inb 에 제자리로 */
+    private fun spatialBlock(inb: FloatArray) {
+        val want = spWant
+        if (want !== spCur) spCur = want
+        val sp = spCur ?: return
+        val rw = rvWant
+        if (rw !== rvCur) {
+            if (rvCur != null && rvGain > 0f) { rvOld = rvCur; rvOldGain = rvGain }
+            rvCur = rw; rvGain = 0f
+            rw?.reset()
+        }
+        val tgt = if (spOn) 1f else 0f
+        if (mix <= 0f && tgt <= 0f) return
+        if (mix <= 0f) { rvCur?.reset(); rvGain = 0f; rvOld = null }          // 다시 켤 때 예전 꼬리 없이
+        inb.copyInto(dry)
+        sp.process(dry, wet)
+        rvCur?.let { r ->
+            val y = r.process(dry)
+            for (i in 0 until block) {
+                if (rvGain < 1f) rvGain = minOf(1f, rvGain + fadeStep)
+                wet[2 * i] += y[2 * i] * rvGain; wet[2 * i + 1] += y[2 * i + 1] * rvGain
+            }
+        }
+        rvOld?.let { r ->
+            val y = r.process(dry)
+            for (i in 0 until block) {
+                rvOldGain = maxOf(0f, rvOldGain - fadeStep)
+                wet[2 * i] += y[2 * i] * rvOldGain; wet[2 * i + 1] += y[2 * i + 1] * rvOldGain
+            }
+            if (rvOldGain <= 0f) rvOld = null
+        }
+        for (i in 0 until block) {
+            mix = if (tgt > mix) minOf(tgt, mix + fadeStep) else maxOf(tgt, mix - fadeStep)
+            for (c in 0..1) { val k = 2 * i + c; inb[k] = dry[k] + (wet[k] - dry[k]) * mix }
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -102,13 +154,7 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
                 inputRms = sqrt(acc / cnt).toFloat(); acc = 0.0; cnt = 0
                 Log.d("ConvEngine", "캡처 RMS %.5f".format(inputRms))
             }
-            val sp = spatial
-            if (sp != null) {
-                val rv = reverb
-                if (rv != null) inb.copyInto(dry)
-                sp.process(inb, inb)
-                rv?.addTo(dry, inb)
-            }
+            spatialBlock(inb)
             val c = conv
             if (c == null) inb.copyInto(outb) else c.process(inb, outb)
             for (i in outb.indices) outb[i] = outb[i].coerceIn(-1f, 1f)       // 혹시 넘어도 찢어지지 않게

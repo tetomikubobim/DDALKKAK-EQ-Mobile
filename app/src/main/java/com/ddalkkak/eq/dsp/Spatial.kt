@@ -31,12 +31,20 @@ data class SpatialModel(
     val room: Boolean = false,
     /** 리버브 FIR 이 있으면 그 때 늘어나는 크기 (dB). null = 리버브 없음 (예전 PC) */
     val reverbHeadroomDb: Double? = null,
+    /** 폰에서 양 조절 (PC v1.3.1+): 100% 방 IR 정보. null = PC 가 구운 FIR 하나만 (양 고정) */
+    val roomIr: RoomInfo? = null,
 ) {
     fun delaySamples(fs: Int): Int = (delayUs * fs / 1e6).roundToInt()
 
     fun toJson(): JSONObject = JSONObject().put("delay_us", delayUs).put("center", center.toJson()).put("ipsi", ipsi.toJson())
         .put("contra", contra.toJson()).put("headroom_db", headroomDb).put("angle", angle).put("room", room)
-        .also { o -> reverbHeadroomDb?.let { o.put("reverb", JSONObject().put("headroom_db", it)) } }
+        .also { o ->
+            reverbHeadroomDb?.let { hr ->
+                val r = JSONObject().put("headroom_db", hr)
+                roomIr?.let { r.put("amount", it.amount); r.put("room", it.toJson()); r.put("headroom_table", it.tableJson()) }
+                o.put("reverb", r)
+            }
+        }
 
     companion object {
         fun parse(o: JSONObject?): SpatialModel? {
@@ -44,7 +52,28 @@ data class SpatialModel(
             return SpatialModel(o.getDouble("delay_us"), SpatialPath.parse(o.optJSONObject("center")),
                 SpatialPath.parse(o.optJSONObject("ipsi")), SpatialPath.parse(o.optJSONObject("contra")),
                 o.optDouble("headroom_db", 3.0), o.optDouble("angle", 30.0), o.optBoolean("room", false),
-                o.optJSONObject("reverb")?.optDouble("headroom_db"))
+                o.optJSONObject("reverb")?.optDouble("headroom_db"), RoomInfo.parse(o.optJSONObject("reverb")))
+        }
+    }
+}
+
+/** 리버브 양 조절 정보: 방 IR 크기 기준 · PC 에서 정한 양 · 양별 headroom 표 */
+data class RoomInfo(val taps: Int, val drrDb: Double, val drrSpanDb: Double, val amount: Double,
+                    val headroom: List<Pair<Double, Double>>) {
+    fun headroomDb(amount: Double): Double = RoomReverb.headroomAt(headroom, amount)
+
+    fun toJson(): JSONObject = JSONObject().put("taps", taps).put("drr_db", drrDb).put("drr_span_db", drrSpanDb)
+    fun tableJson(): org.json.JSONArray = org.json.JSONArray(headroom.map { org.json.JSONArray().put(it.first).put(it.second) })
+
+    companion object {
+        /** bundle.spatial.reverb (또는 저장한 것) → 없으면 null */
+        fun parse(rv: JSONObject?): RoomInfo? {
+            val r = rv?.optJSONObject("room") ?: return null
+            val t = rv.optJSONArray("headroom_table") ?: return null
+            val tab = List(t.length()) { t.getJSONArray(it).let { a -> a.getDouble(0) to a.getDouble(1) } }
+            if (tab.isEmpty() || r.optInt("taps", 0) <= 0) return null
+            return RoomInfo(r.getInt("taps"), r.optDouble("drr_db", 9.0), r.optDouble("drr_span_db", 12.0),
+                rv.optDouble("amount", 50.0), tab)
         }
     }
 }

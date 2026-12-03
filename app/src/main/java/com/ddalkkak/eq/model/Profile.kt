@@ -49,14 +49,19 @@ data class Profile(
     val spatialOn: Boolean = false,
     /** 리버브 추가 (크로스피드를 켰을 때만, PC 가 리버브 FIR 을 보냈을 때) */
     val reverbOn: Boolean = false,
+    /** 리버브 양 % (폰에서 바꾼 값, null = PC 에서 정한 양). spatial.room 이 있을 때만 */
+    val reverbAmount: Double? = null,
 ) {
     /** 지금 HRTF 크로스피드를 쓰는지 */
     val spatialActive: Boolean get() = spatialOn && spatial != null
     val hasReverb: Boolean get() = spatial?.reverbHeadroomDb != null
-    val reverbActive: Boolean get() = spatialActive && reverbOn && hasReverb
+    /** 폰에서 리버브 양을 바꿀 수 있는지 (PC 가 100% 방 IR 을 보냈을 때) */
+    val hasRoom: Boolean get() = spatial?.roomIr != null
+    val roomAmount: Double get() = reverbAmount ?: spatial?.roomIr?.amount ?: 50.0
+    val reverbActive: Boolean get() = spatialActive && reverbOn && hasReverb && (!hasRoom || roomAmount > 0.5)
     /** 크로스피드(+리버브)가 더할 수 있는 크기 → 프리앰프를 그만큼 더 내림 */
     val spatialHeadroomDb: Double get() = when {
-        reverbActive -> spatial!!.reverbHeadroomDb!!
+        reverbActive -> spatial!!.roomIr?.headroomDb(roomAmount) ?: spatial.reverbHeadroomDb!!
         spatialActive -> spatial!!.headroomDb
         else -> 0.0
     }
@@ -137,6 +142,7 @@ data class Profile(
         put("firName", firName); put("firMode", firMode); put("firGainDb", firGainDb); put("firRev", firRev)
         put("filtersL", filtersJson(filtersL)); put("filtersR", filtersJson(filtersR)); put("gainL", gainL); put("gainR", gainR)
         spatial?.let { put("spatial", it.toJson()) }; put("spatialOn", spatialOn); put("reverbOn", reverbOn)
+        reverbAmount?.let { put("reverbAmount", it) }
     }
 
     companion object {
@@ -157,6 +163,7 @@ data class Profile(
             gainL = o.optDouble("gainL", 0.0), gainR = o.optDouble("gainR", 0.0),
             spatial = SpatialModel.parse(o.optJSONObject("spatial")), spatialOn = o.optBoolean("spatialOn", false),
             reverbOn = o.optBoolean("reverbOn", false),
+            reverbAmount = if (o.has("reverbAmount")) o.getDouble("reverbAmount") else null,
         )
 
         /** PC 묶음 → 프로필. id 는 PC id + 이름 (같은 기기를 다시 받으면 덮어씀). */
@@ -224,7 +231,8 @@ data class Profile(
         target.contentEquals(other.target) && firName == other.firName && firMode == other.firMode &&
         firGainDb == other.firGainDb && firRev == other.firRev && filtersL == other.filtersL &&
         filtersR == other.filtersR && gainL == other.gainL && gainR == other.gainR &&
-        spatial == other.spatial && spatialOn == other.spatialOn && reverbOn == other.reverbOn
+        spatial == other.spatial && spatialOn == other.spatialOn && reverbOn == other.reverbOn &&
+        reverbAmount == other.reverbAmount
 
     override fun hashCode(): Int = id.hashCode() * 31 + filters.hashCode() * 7 + balance.hashCode()
 }

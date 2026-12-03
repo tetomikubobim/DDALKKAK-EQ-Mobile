@@ -41,6 +41,11 @@ class Convolver(irs: List<FloatArray>, val block: Int = 512) {
         }
     }
 
+    /** 기억한 입력을 지움 (다시 켤 때 예전 소리의 꼬리가 나오지 않게) */
+    fun reset() {
+        for (c in 0 until chs) { prev[c].fill(0.0); for (p in 0 until parts) { xRe[c][p].fill(0.0); xIm[c][p].fill(0.0) } }
+    }
+
     /** 인터리브(채널 수 = chs) 블록 하나: input B 프레임 → output B 프레임 */
     fun process(input: FloatArray, output: FloatArray) {
         for (c in 0 until chs) {

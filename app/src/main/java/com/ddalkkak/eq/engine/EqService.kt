@@ -163,9 +163,23 @@ class EqService : Service() {
             }.distinctUntilChanged().collect { a ->
                 val c = conv ?: return@collect
                 val p = a?.get(0) as com.ddalkkak.eq.model.Profile? ?: return@collect
-                c.setIr(convIr(p, a[1] as Boolean, a[2] as Boolean))
-                applySpatial(c, p, a[1] as Boolean, a[2] as Boolean)
+                val ir = convIr(p, a[1] as Boolean, a[2] as Boolean)
+                // 같은 IR 이면 그대로 (리버브 양만 바꿨을 때 등 — 새로 만들면 컨볼루션 기록이 지워져 딸깍 소리)
+                val last = lastIr
+                if (c === lastIrConv && last != null && last.size == ir.size && last.indices.all { last[it].contentEquals(ir[it]) }) return@collect
+                c.setIr(ir); lastIr = ir; lastIrConv = c
             }
+        }
+        scope.launch {
+            // 크로스피드·리버브: IR 과 따로 (잠깐 끄고 비교할 때 IR·프리앰프는 그대로 → 음량 맞음)
+            combine(AppState.profiles, AppState.activeId, AppState.compare, AppState.bypass, AppState.convRunning) { ps, id, cmp, byp, on ->
+                if (on) arrayOf(ps.firstOrNull { it.id == id }, cmp, byp) else null
+            }.combine(AppState.spatialBypass) { a, sb -> a?.plus(sb) }
+                .distinctUntilChanged { x, y -> x.contentEquals(y) }.collect { a ->
+                    val c = conv ?: return@collect
+                    val p = a?.get(0) as com.ddalkkak.eq.model.Profile? ?: return@collect
+                    applySpatial(c, p, a[1] as Boolean, a[2] as Boolean)
+                }
         }
         scope.launch {
             // 제외한 앱이 바뀌면 캡처를 다시 (제외 앱은 캡처에서도 빼서 원래 소리 그대로)
@@ -187,7 +201,9 @@ class EqService : Service() {
         scope.launch {
             combine(AppState.profiles, AppState.activeId, AppState.processing, AppState.hideIcon) { ps, id, proc, _ ->
                 if (!proc) "다른 EQ 앱에 양보 중 (오디오 처리 꺼짐)" else ps.firstOrNull { it.id == id }?.name ?: "프로필 없음"
-            }.combine(AppState.convRunning) { t, on -> if (on) "컨볼루션 · $t" else t }.collect { updateNotification(it) }
+            }.combine(AppState.convRunning) { t, on -> if (on) "컨볼루션 · $t" else t }
+                .combine(spatialState()) { t, sp -> t to sp }.distinctUntilChanged()
+                .collect { (t, sp) -> updateNotification(t, sp) }
         }
     }
 
@@ -228,6 +244,10 @@ class EqService : Service() {
             }
             Notifier.ACTION_STOP -> { AppState.setEnabled(false); stopSelf() }
             Notifier.ACTION_START -> if (AppState.active != null) AppState.setEnabled(true) else stopSelf()
+            Notifier.ACTION_SPATIAL -> AppState.active?.takeIf { it.spatial != null }?.let {
+                AppState.spatialBypass.value = false
+                AppState.upsert(it.copy(spatialOn = !it.spatialOn))
+            }
         }
         return START_STICKY
     }
@@ -255,6 +275,8 @@ class EqService : Service() {
 
     // ----- 컨볼루션 -----
     private var conv: ConvEngine? = null
+    @Volatile private var lastIr: List<FloatArray>? = null
+    @Volatile private var lastIrConv: ConvEngine? = null
     /** 컨볼루션을 시작할 때 이미 있던 세션 (캡처가 안 되므로 일반 EQ) */
     private val preConvSessions = HashSet<Int>()
     private var projection: android.media.projection.MediaProjection? = null
@@ -263,11 +285,11 @@ class EqService : Service() {
         runCatching { packageManager.getPackageUid(it, 0) }.getOrNull()
     }
 
-    /** 크로스피드·리버브 (원음 비교 중이면 끔) */
+    /** 크로스피드·리버브 (원음 비교 중 · 크로스피드 비교로 잠깐 끈 동안은 끔) */
     private fun applySpatial(c: ConvEngine, p: com.ddalkkak.eq.model.Profile, compare: Boolean, bypass: Boolean) {
-        if (!p.spatialActive || (compare && bypass)) { c.setSpatial(null); return }
-        val rv = if (p.reverbActive) AppState.reverbIrs(p) else null
-        c.setSpatial(p.spatial, rv, if (rv != null) p.id + "_" + p.pcCreated else null)
+        if (!p.spatialActive || (compare && bypass) || AppState.spatialBypass.value) { c.setSpatial(null); return }
+        val rv = if (p.reverbActive) runCatching { AppState.reverbIrs(p) }.getOrNull() else null
+        c.setSpatial(p.spatial, rv, if (rv != null) AppState.reverbKey(p) else null)
     }
 
     /** 컨볼루션 IR: PEQ + 좌우 + 프리앰프 (비교 모드면 음량 맞춤 게인, 원음 쪽은 델타 IR).
@@ -328,6 +350,7 @@ class EqService : Service() {
                 c.setIr(convIr(it, AppState.compare.value, AppState.bypass.value))
                 applySpatial(c, it, AppState.compare.value, AppState.bypass.value)
             }
+            AppState.spatialBypass.value = false
             c.start(excludedUids())
             conv = c
             synchronized(this) { preConvSessions.clear(); preConvSessions += live.keys }
@@ -350,8 +373,13 @@ class EqService : Service() {
         if (was) reconcile()
     }
 
-    private fun updateNotification(text: String) {
-        getSystemService(NotificationManager::class.java).notify(Notifier.ID_ON, Notifier.build(this, true, text))
+    /** 알림의 크로스피드 버튼: null = 안 보임 (크로스피드 없는 프로필 · 컨볼루션 아님), true/false = 지금 켜짐/꺼짐 */
+    private fun spatialState() = combine(AppState.profiles, AppState.activeId, AppState.convRunning) { ps, id, on ->
+        if (!on) null else ps.firstOrNull { it.id == id }?.takeIf { it.spatial != null }?.spatialOn
+    }
+
+    private fun updateNotification(text: String, spatial: Boolean?) {
+        getSystemService(NotificationManager::class.java).notify(Notifier.ID_ON, Notifier.build(this, true, text, spatial))
     }
 
     companion object {

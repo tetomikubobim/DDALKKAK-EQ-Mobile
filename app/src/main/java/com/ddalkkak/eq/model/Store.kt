@@ -29,6 +29,8 @@ class Store(private val ctx: Context) {
     fun irFile(id: String, rate: Int) = File(irDir, "${id}_$rate.wav")
     /** 리버브 FIR (입력 L / R 마다 스테레오 wav). irDir 에 있어서 지우기·백업이 같이 됨 */
     fun reverbFile(id: String, side: String) = File(irDir, "${id}_reverb_$side.wav")
+    /** 리버브 파일 이름표: 구운 FIR (L·R) · 100% 방 IR (room_L·room_R) */
+    val reverbSides = listOf("L", "R", "room_L", "room_R")
 
     private val firDir = File(ctx.filesDir, "fir").apply { mkdirs() }
     fun firFile(id: String) = File(firDir, "$id.wav")

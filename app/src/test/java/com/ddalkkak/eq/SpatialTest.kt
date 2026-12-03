@@ -82,6 +82,17 @@ class SpatialTest {
         assertEquals(pr, Profile.fromJson(pr.toJson()))
         assertTrue(!pr.copy(spatialOn = false).reverbActive)
         assertEquals(p, Profile.fromJson(p.toJson()))
+        // PC v1.3.1+: 100% 방 IR + 양별 headroom 표 → 폰에서 양 조절
+        b.getJSONObject("spatial").getJSONObject("reverb").put("amount", 40)
+            .put("room", JSONObject().put("taps", 19200).put("drr_db", 9.0).put("drr_span_db", 12.0))
+            .put("headroom_table", org.json.JSONArray("[[0, 3.0], [10, 3.2], [50, 3.6], [100, 4.0]]"))
+        val rm = Profile.fromBundle(b, "pc")
+        assertTrue(rm.hasRoom && rm.roomAmount == 40.0 && rm.spatialHeadroomDb == 3.6)
+        val rm2 = rm.copy(reverbAmount = 100.0)
+        assertTrue(rm2.spatialHeadroomDb == 4.0)
+        assertEquals(rm2, Profile.fromJson(rm2.toJson()))
+        assertTrue(Profile.fromJson(rm2.toJson()).let { it.hasRoom && it.roomAmount == 100.0 && it.spatial!!.roomIr!!.headroom.size == 4 })
+        assertTrue("양 0% = 리버브 끔", !rm.copy(reverbAmount = 0.0).reverbActive && rm.copy(reverbAmount = 0.0).spatialHeadroomDb == m.headroomDb)
         val old = Profile.fromBundle(b.also { it.remove("spatial") }, "pc")
         assertTrue(old.spatial == null && !old.spatialActive)
     }

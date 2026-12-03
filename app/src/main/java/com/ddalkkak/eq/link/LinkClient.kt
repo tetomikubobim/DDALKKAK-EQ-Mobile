@@ -135,7 +135,7 @@ object LinkClient {
     }
 
     data class Received(val pairing: Pairing, val info: JSONObject, val bundle: JSONObject, val irs: Map<Int, ByteArray>,
-                        /** 리버브 FIR: "L" / "R" → wav (크로스피드를 켜고 보냈을 때만) */
+                        /** 리버브: "L"/"R" = PC 가 구운 FIR, "room_L"/"room_R" = 100% 방 IR (폰에서 양 조절, PC v1.3.1+) */
                         val reverb: Map<String, ByteArray> = emptyMap())
 
     /** 찾고 → 묶음 + IR 받기. */
@@ -158,7 +158,11 @@ object LinkClient {
         val reverb = LinkedHashMap<String, ByteArray>()
         bundle.optJSONObject("spatial")?.optJSONObject("reverb")?.let { rv ->
             onStep("리버브 받는 중…")
-            for (side in listOf("L", "R")) rv.optString("from_$side").ifEmpty { null }?.let { reverb[side] = get(h, p.port, it, p.token) }
+            val room = rv.optJSONObject("room")
+            for (side in listOf("L", "R")) {
+                if (room != null) room.optString("from_$side").ifEmpty { null }?.let { reverb["room_$side"] = get(h, p.port, it, p.token) }
+                else rv.optString("from_$side").ifEmpty { null }?.let { reverb[side] = get(h, p.port, it, p.token) }
+            }
         }
         return Received(p, info, bundle, irs, reverb)
     }
