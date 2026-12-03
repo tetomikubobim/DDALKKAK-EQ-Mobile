@@ -53,7 +53,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun ProfilesScreen(modifier: Modifier, onOpen: (String) -> Unit, onOpenLink: () -> Unit) {
+fun ProfilesScreen(modifier: Modifier, onOpen: (String) -> Unit, onOpenLink: () -> Unit, onSquig: () -> Unit = {}) {
     val profiles by AppState.profiles.collectAsState()
     val activeId by AppState.activeId.collectAsState()
     val deviceMap by AppState.deviceMap.collectAsState()
@@ -83,6 +83,10 @@ fun ProfilesScreen(modifier: Modifier, onOpen: (String) -> Unit, onOpenLink: () 
             OutlinedButton({ picker.launch(arrayOf("text/*", "audio/*", "application/octet-stream")) }) { Text("파일에서 가져오기", color = C.Accent) }
         }
         Hint("PEQ: EqualizerAPO · AutoEQ 의 ParametricEQ.txt  ·  FIR: IR wav", modifier = Modifier.padding(start = 20.dp, top = 4.dp))
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Button(onSquig, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text("+ 측정으로 새 프로필 (Squiglink)") }
+        }
+        Hint("측정을 찾아 폰에서 바로 AutoEQ → 개인화 · 취향까지 (PC 없이)", modifier = Modifier.padding(start = 20.dp))
         if (profiles.isEmpty()) {
             Card {
                 Hint("프로필이 없어요.")
@@ -116,7 +120,9 @@ fun ProfilesScreen(modifier: Modifier, onOpen: (String) -> Unit, onOpenLink: () 
 }
 
 fun profileSubtitle(p: com.ddalkkak.eq.model.Profile): String =
-    (if (p.fromPc) listOf(p.kind, p.targetLabel.ifBlank { "타겟 없음" }).filter { it.isNotBlank() }.joinToString(" · ") + " · PC"
+    (if (p.recipe != null) listOf(com.ddalkkak.eq.tune.Targets.KIND_LABELS[p.recipe.kind] ?: p.recipe.kind, p.recipe.target.name)
+        .joinToString(" · ") + if (p.fromPc) " · PC" else " · 폰 보정"
+    else if (p.fromPc) listOf(p.kind, p.targetLabel.ifBlank { "타겟 없음" }).filter { it.isNotBlank() }.joinToString(" · ") + " · PC"
     else "폰 프리셋") + if (p.firOnly) " · FIR" else if (p.hasFir) " · PEQ+FIR" else ""
 
 private fun displayName(ctx: android.content.Context, uri: android.net.Uri): String {
@@ -187,7 +193,8 @@ fun BackTitle(title: String, onBack: () -> Unit) {
 }
 
 @Composable
-fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance: () -> Unit) {
+fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance: () -> Unit,
+                  onTune: () -> Unit = {}, onCalib: () -> Unit = {}, onPref: () -> Unit = {}) {
     val profiles by AppState.profiles.collectAsState()
     val activeId by AppState.activeId.collectAsState()
     val output by AppState.output.collectAsState()
@@ -284,6 +291,27 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
         if (uploading || uploadMsg != null) {
             Hint(if (uploading) "PC 로 보내는 중…" else uploadMsg!!.first, if (uploading) C.Text2 else uploadMsg!!.second,
                 Modifier.padding(start = 20.dp))
+        }
+
+        SectionLabel("보정 (폰에서)")
+        Card {
+            val rc = p.recipe
+            if (rc != null) {
+                Hint(rc.targetLabel)
+                val e = rc.ear.gains.filterValues { kotlin.math.abs(it) >= 0.05 }
+                Hint("개인화: " + (if (e.isEmpty()) "없음" else e.entries.joinToString(" · ") { "${it.key} %+.1f".format(z1(it.value)) }))
+                VSpace(6)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onCalib, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text("개인화") }
+                    Button(onPref, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text("취향") }
+                    OutlinedButton(onTune) { Text("타겟", color = C.Accent, maxLines = 1) }
+                }
+                if (!rc.matches(p.filters)) Hint("⚠ 필터를 직접 고친 상태예요. 개인화·취향·AutoEQ 를 다시 하면 고친 값은 덮어써져요.", C.Orange)
+            } else if (p.fromPc) {
+                Hint("이 프로필은 필터만 받았어요. PC 프로그램 v1.3.1 이상에서 다시 보내면 측정·타겟까지 같이 와서 폰에서 개인화·취향을 다시 맞출 수 있어요.")
+            } else {
+                Hint("측정이 없는 프리셋이에요. 프로필 목록의 '측정으로 새 프로필'로 만들면 폰에서 AutoEQ · 개인화 · 취향을 맞출 수 있어요.")
+            }
         }
 
         SectionLabel("그래프")

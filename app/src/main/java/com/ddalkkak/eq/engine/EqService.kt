@@ -140,8 +140,9 @@ class EqService : Service() {
             combine(AppState.excludedApps, AppState.processing) { _, _ -> Unit }.collect { reconcile() }
         }
         scope.launch {
-            combine(AppState.profiles, AppState.activeId, AppState.enabled, AppState.compare, AppState.bypass) { ps, id, on, cmp, byp ->
-                arrayOf(ps.firstOrNull { it.id == id }, on, cmp, byp)
+            // 취향 고르기 중이면 후보(preview)를 지금 프로필 대신. 개인화 테스트 중(testing)이면 끔 (테스트 소리에 EQ 를 직접 걸어서)
+            combine(AppState.current(), AppState.enabled, AppState.testing, AppState.compare, AppState.bypass) { prof, on, test, cmp, byp ->
+                arrayOf(prof, on && !test, cmp, byp)
             }.combine(AppState.limiter) { a, lim -> a to lim }.combine(AppState.dpFrameMs) { (a, lim), frame ->
                 Triple(a, lim, frame)
             }.map { (a, lim, frame) ->
@@ -158,8 +159,8 @@ class EqService : Service() {
         }
         scope.launch {
             // 컨볼루션 IR: 프로필·비교 상태·크로스피드 프리앰프가 바뀌면 다시 만듦
-            combine(AppState.profiles, AppState.activeId, AppState.compare, AppState.bypass, AppState.convRunning) { ps, id, cmp, byp, on ->
-                if (on) Triple(ps.firstOrNull { it.id == id }, cmp, byp) else null
+            combine(AppState.current(), AppState.compare, AppState.bypass, AppState.convRunning) { prof, cmp, byp, on ->
+                if (on) Triple(prof, cmp, byp) else null
             }.combine(spatialHeadroom()) { a, hr -> a?.let { it to hr } }.distinctUntilChanged().collect { a ->
                 val c = conv ?: return@collect
                 val (t, hr) = a ?: return@collect

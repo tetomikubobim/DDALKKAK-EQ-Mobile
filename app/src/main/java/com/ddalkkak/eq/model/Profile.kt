@@ -43,6 +43,8 @@ data class Profile(
     val filtersR: List<Filter> = emptyList(),
     val gainL: Double = 0.0,
     val gainR: Double = 0.0,
+    /** 만드는 법 (측정·타겟·AutoEQ·취향·개인화). 있으면 폰에서 다시 보정·개인화 가능 — 값을 바꾸면 filters 를 다시 계산 */
+    val recipe: com.ddalkkak.eq.tune.Recipe? = null,
 ) {
     val hasChannelEq: Boolean get() = filtersL.isNotEmpty() || filtersR.isNotEmpty() ||
         kotlin.math.abs(gainL) >= 0.05 || kotlin.math.abs(gainR) >= 0.05
@@ -120,6 +122,7 @@ data class Profile(
         put("irRates", JSONArray(irRates))
         put("firName", firName); put("firMode", firMode); put("firGainDb", firGainDb); put("firRev", firRev)
         put("filtersL", filtersJson(filtersL)); put("filtersR", filtersJson(filtersR)); put("gainL", gainL); put("gainR", gainR)
+        recipe?.let { put("recipe", it.toJson()) }
     }
 
     companion object {
@@ -138,6 +141,7 @@ data class Profile(
             firGainDb = o.optDouble("firGainDb", 0.0), firRev = o.optLong("firRev", 0),
             filtersL = parseFilters(o.optJSONArray("filtersL")), filtersR = parseFilters(o.optJSONArray("filtersR")),
             gainL = o.optDouble("gainL", 0.0), gainR = o.optDouble("gainR", 0.0),
+            recipe = o.optJSONObject("recipe")?.let { runCatching { com.ddalkkak.eq.tune.Recipe.fromJson(it) }.getOrNull() },
         )
 
         /** PC 묶음 → 프로필. id 는 PC id + 이름 (같은 기기를 다시 받으면 덮어씀). */
@@ -159,6 +163,8 @@ data class Profile(
                 target = parseDoubles(g?.optJSONArray("target")),
                 pcId = pcId, pcCreated = b.optString("created").ifEmpty { null },
                 irRates = b.optJSONArray("convolution")?.let { a -> List(a.length()) { a.getJSONObject(it).getInt("rate") } } ?: emptyList(),
+                // 만드는 법 (PC v1.3.1+). 없으면 예전처럼 필터만 — 폰에서 다시 보정은 안 됨
+                recipe = b.optJSONObject("recipe")?.let { runCatching { com.ddalkkak.eq.tune.Recipe.fromJson(it) }.getOrNull() },
             )
         }
 
@@ -201,7 +207,7 @@ data class Profile(
         graphFreq.contentEquals(other.graphFreq) && measurement.contentEquals(other.measurement) &&
         target.contentEquals(other.target) && firName == other.firName && firMode == other.firMode &&
         firGainDb == other.firGainDb && firRev == other.firRev && filtersL == other.filtersL &&
-        filtersR == other.filtersR && gainL == other.gainL && gainR == other.gainR
+        filtersR == other.filtersR && gainL == other.gainL && gainR == other.gainR && recipe == other.recipe
 
     override fun hashCode(): Int = id.hashCode() * 31 + filters.hashCode() * 7 + balance.hashCode()
 }

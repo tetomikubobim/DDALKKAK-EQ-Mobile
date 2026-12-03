@@ -149,6 +149,15 @@ object AppState {
 
     val active: Profile? get() = _profiles.value.firstOrNull { it.id == _activeId.value }
 
+    /** 취향 고르기: 후보 EQ 를 지금 재생 중인 음악에 바로 걸어 봄 (null = 평소 프로필) */
+    val preview = MutableStateFlow<Profile?>(null)
+    /** 개인화 테스트 소리 재생 중: 테스트 소리에 EQ 를 직접 걸므로 전역 EQ 는 잠깐 끔 */
+    val testing = MutableStateFlow(false)
+
+    /** 엔진에 걸 프로필 (취향 후보가 있으면 그것) */
+    fun current(): kotlinx.coroutines.flow.Flow<Profile?> =
+        kotlinx.coroutines.flow.combine(_profiles, _activeId, preview) { ps, id, pv -> pv ?: ps.firstOrNull { it.id == id } }
+
     // ----- 프로필 -----
     fun upsert(p: Profile) {
         store.save(p)

@@ -32,6 +32,12 @@ sealed class Route {
     data class Profile(val id: String) : Route()
     data class Balance(val id: String) : Route()
     data object Settings : Route()
+    /** Squiglink 검색. forId 가 있으면 그 프로필의 측정 바꾸기 */
+    data class Squig(val forId: String? = null) : Route()
+    data object NewProfile : Route()
+    data class Tune(val id: String) : Route()
+    data class Calib(val id: String) : Route()
+    data class Pref(val id: String) : Route()
 }
 
 class MainActivity : ComponentActivity() {
@@ -80,11 +86,34 @@ fun App() {
         val m = Modifier.padding(pad)
         when (cur) {
             Route.Home -> HomeScreen(m, onOpenProfiles = { tab(Route.Profiles) }, onOpenLink = { go(Route.Link) })
-            Route.Profiles -> ProfilesScreen(m, onOpen = { go(Route.Profile(it)) }, onOpenLink = { go(Route.Link) })
+            Route.Profiles -> ProfilesScreen(m, onOpen = { go(Route.Profile(it)) }, onOpenLink = { go(Route.Link) },
+                onSquig = { go(Route.Squig()) })
             Route.Link -> LinkScreen(m, onBack = ::back)
             Route.Settings -> SettingsScreen(m, onOpenLink = { go(Route.Link) })
-            is Route.Profile -> ProfileScreen(m, cur.id, onBack = ::back, onBalance = { go(Route.Balance(cur.id)) })
+            is Route.Profile -> ProfileScreen(m, cur.id, onBack = ::back, onBalance = { go(Route.Balance(cur.id)) },
+                onTune = { go(Route.Tune(cur.id)) }, onCalib = { go(Route.Calib(cur.id)) }, onPref = { go(Route.Pref(cur.id)) })
+            is Route.Squig -> SquigScreen(m, onBack = ::back, useLabel = if (cur.forId != null) "이 측정으로 바꾸기" else "이 측정으로 새 프로필",
+                onUse = { meas ->
+                    val id = cur.forId
+                    if (id == null) { com.ddalkkak.eq.tune.TuneHub.pending = meas; back(); go(Route.NewProfile) }
+                    else { replaceMeasurement(id, meas); back() }
+                })
+            Route.NewProfile -> NewProfileScreen(m, onBack = ::back, onCreated = { id -> back(); go(Route.Profile(id)) })
+            is Route.Tune -> TuneScreen(m, cur.id, onBack = ::back, onChangeMeasurement = { go(Route.Squig(cur.id)) })
+            is Route.Calib -> CalibScreen(m, cur.id, onBack = ::back)
+            is Route.Pref -> PrefScreen(m, cur.id, onBack = ::back)
             is Route.Balance -> BalanceScreen(m, cur.id, onBack = ::back)
         }
     }
+}
+
+/** 측정만 바꾸고 AutoEQ 다시 (취향·개인화는 그대로) */
+private fun replaceMeasurement(id: String, m: com.ddalkkak.eq.tune.TuneHub.Measured) {
+    val p = AppState.profiles.value.firstOrNull { it.id == id } ?: return
+    val r = p.recipe ?: return
+    Thread({
+        val (n, _) = r.copy(channels = m.channels, measPick = -1, measSource = m.source).fit()
+        val q = AppState.profiles.value.firstOrNull { it.id == id } ?: return@Thread
+        android.os.Handler(android.os.Looper.getMainLooper()).post { AppState.upsert(n.applyTo(q)) }
+    }, "refit").start()
 }
