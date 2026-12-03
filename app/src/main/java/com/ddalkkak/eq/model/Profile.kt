@@ -6,7 +6,6 @@ import com.ddalkkak.eq.dsp.ChannelEq
 import com.ddalkkak.eq.dsp.Eq
 import com.ddalkkak.eq.dsp.Filter
 import com.ddalkkak.eq.dsp.FilterType
-import com.ddalkkak.eq.dsp.SpatialModel
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -44,27 +43,7 @@ data class Profile(
     val filtersR: List<Filter> = emptyList(),
     val gainL: Double = 0.0,
     val gainR: Double = 0.0,
-    /** 가상 스피커 (PC 묶음 spatial, IIR). 컨볼루션 모드에서만 걸림 (좌우를 섞어야 해서) */
-    val spatial: SpatialModel? = null,
-    val spatialOn: Boolean = false,
-    /** 리버브 추가 (크로스피드를 켰을 때만, PC 가 리버브 FIR 을 보냈을 때) */
-    val reverbOn: Boolean = false,
-    /** 리버브 양 % (폰에서 바꾼 값, null = PC 에서 정한 양). spatial.room 이 있을 때만 */
-    val reverbAmount: Double? = null,
 ) {
-    /** 지금 HRTF 크로스피드를 쓰는지 */
-    val spatialActive: Boolean get() = spatialOn && spatial != null
-    val hasReverb: Boolean get() = spatial?.reverbHeadroomDb != null
-    /** 폰에서 리버브 양을 바꿀 수 있는지 (PC 가 100% 방 IR 을 보냈을 때) */
-    val hasRoom: Boolean get() = spatial?.roomIr != null
-    val roomAmount: Double get() = reverbAmount ?: spatial?.roomIr?.amount ?: 50.0
-    val reverbActive: Boolean get() = spatialActive && reverbOn && hasReverb && (!hasRoom || roomAmount > 0.5)
-    /** 크로스피드(+리버브)가 더할 수 있는 크기 → 프리앰프를 그만큼 더 내림 */
-    val spatialHeadroomDb: Double get() = when {
-        reverbActive -> spatial!!.roomIr?.headroomDb(roomAmount) ?: spatial.reverbHeadroomDb!!
-        spatialActive -> spatial!!.headroomDb
-        else -> 0.0
-    }
     val hasChannelEq: Boolean get() = filtersL.isNotEmpty() || filtersR.isNotEmpty() ||
         kotlin.math.abs(gainL) >= 0.05 || kotlin.math.abs(gainR) >= 0.05
     val hasFir: Boolean get() = firName.isNotEmpty()
@@ -141,8 +120,6 @@ data class Profile(
         put("irRates", JSONArray(irRates))
         put("firName", firName); put("firMode", firMode); put("firGainDb", firGainDb); put("firRev", firRev)
         put("filtersL", filtersJson(filtersL)); put("filtersR", filtersJson(filtersR)); put("gainL", gainL); put("gainR", gainR)
-        spatial?.let { put("spatial", it.toJson()) }; put("spatialOn", spatialOn); put("reverbOn", reverbOn)
-        reverbAmount?.let { put("reverbAmount", it) }
     }
 
     companion object {
@@ -161,9 +138,6 @@ data class Profile(
             firGainDb = o.optDouble("firGainDb", 0.0), firRev = o.optLong("firRev", 0),
             filtersL = parseFilters(o.optJSONArray("filtersL")), filtersR = parseFilters(o.optJSONArray("filtersR")),
             gainL = o.optDouble("gainL", 0.0), gainR = o.optDouble("gainR", 0.0),
-            spatial = SpatialModel.parse(o.optJSONObject("spatial")), spatialOn = o.optBoolean("spatialOn", false),
-            reverbOn = o.optBoolean("reverbOn", false),
-            reverbAmount = if (o.has("reverbAmount")) o.getDouble("reverbAmount") else null,
         )
 
         /** PC 묶음 → 프로필. id 는 PC id + 이름 (같은 기기를 다시 받으면 덮어씀). */
@@ -185,9 +159,6 @@ data class Profile(
                 target = parseDoubles(g?.optJSONArray("target")),
                 pcId = pcId, pcCreated = b.optString("created").ifEmpty { null },
                 irRates = b.optJSONArray("convolution")?.let { a -> List(a.length()) { a.getJSONObject(it).getInt("rate") } } ?: emptyList(),
-                // PC 에서 켜고 보냈으면 켠 채로 (컨볼루션 모드에서 걸림)
-                spatial = SpatialModel.parse(b.optJSONObject("spatial")), spatialOn = b.optJSONObject("spatial") != null,
-                reverbOn = b.optJSONObject("spatial")?.optBoolean("room", false) == true,
             )
         }
 
@@ -230,9 +201,7 @@ data class Profile(
         graphFreq.contentEquals(other.graphFreq) && measurement.contentEquals(other.measurement) &&
         target.contentEquals(other.target) && firName == other.firName && firMode == other.firMode &&
         firGainDb == other.firGainDb && firRev == other.firRev && filtersL == other.filtersL &&
-        filtersR == other.filtersR && gainL == other.gainL && gainR == other.gainR &&
-        spatial == other.spatial && spatialOn == other.spatialOn && reverbOn == other.reverbOn &&
-        reverbAmount == other.reverbAmount
+        filtersR == other.filtersR && gainL == other.gainL && gainR == other.gainR
 
     override fun hashCode(): Int = id.hashCode() * 31 + filters.hashCode() * 7 + balance.hashCode()
 }

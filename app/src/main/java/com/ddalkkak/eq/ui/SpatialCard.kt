@@ -23,17 +23,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.sp
 import com.ddalkkak.eq.engine.AppState
-import com.ddalkkak.eq.model.Profile
+import com.ddalkkak.eq.engine.SpatialFx
 import kotlin.math.roundToInt
 
 /**
- * HRTF 크로스피드 · 리버브 (PC 에서 받은 것). 홈과 프로필 화면이 같이 씀.
+ * HRTF 크로스피드 · 리버브 (앱에 내장, 측정과 무관 → 프로필과 따로 켜고 조절하는 앱 설정).
  * 좌우를 섞어야 해서 컨볼루션(재생 캡처) 모드에서만 걸림 → 켤 때 컨볼루션이 아니면 안내하고 바꿔서 시작.
- * home: 크로스피드 잠깐 끄고 비교(음량 그대로)도 보여 줌.
+ * 크로스피드 잠깐 끄고 비교(음량 그대로)도 여기서.
  */
 @Composable
-fun SpatialCard(p: Profile, home: Boolean = false) {
-    val sp = p.spatial ?: return
+fun SpatialCard() {
+    if (SpatialFx.model == null) return
+    val spatialOn by AppState.spatialOn.collectAsState()
+    val reverbOn by AppState.reverbOn.collectAsState()
     val convOn by AppState.convRunning.collectAsState()
     val mode by AppState.attachMode.collectAsState()
     val spBypass by AppState.spatialBypass.collectAsState()
@@ -42,30 +44,27 @@ fun SpatialCard(p: Profile, home: Boolean = false) {
     val startConv = rememberConvStarter { convMsg = it }
 
     fun setOn(on: Boolean) {
-        AppState.spatialBypass.value = false
         if (on && !convOn) { ask = true; return }
-        AppState.upsert(p.copy(spatialOn = on))
+        AppState.setSpatialOn(on)
     }
 
     Card {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("크로스피드", fontSize = 16.sp)
-                Hint("앞 ±${"%.0f".format(sp.angle)}° 스피커로 듣는 느낌")
+                Hint("앞 ±${"%.0f".format(SpatialFx.angle)}° 스피커로 듣는 느낌 · 음색은 그대로")
             }
-            Switch(p.spatialOn, { setOn(it) }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
+            Switch(spatialOn, { setOn(it) }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
         }
-        if (p.hasReverb) {
-            VSpace(6)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("리버브 추가", fontSize = 16.sp, modifier = Modifier.weight(1f),
-                    color = if (p.spatialOn) Color.Unspecified else C.Gray)
-                Switch(p.reverbOn, { AppState.upsert(p.copy(reverbOn = it)) }, enabled = p.spatialOn,
-                    colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
-            }
-            if (p.hasRoom && p.spatialOn && p.reverbOn) AmountSlider(p)
+        VSpace(6)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("리버브 추가", fontSize = 16.sp, modifier = Modifier.weight(1f),
+                color = if (spatialOn) Color.Unspecified else C.Gray)
+            Switch(reverbOn, { AppState.setReverbOn(it) }, enabled = spatialOn,
+                colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
         }
-        if (home && p.spatialOn && convOn) {
+        if (spatialOn && reverbOn) AmountSlider()
+        if (spatialOn && convOn) {
             VSpace(10)
             Segmented(listOf("on" to "크로스피드", "off" to "끄고 비교"), if (spBypass) "off" else "on",
                 { AppState.spatialBypass.value = it == "off" })
@@ -73,13 +72,14 @@ fun SpatialCard(p: Profile, home: Boolean = false) {
             Hint("음량은 그대로 맞춰 둔 채 크로스피드만 빼서 들어요")
         }
         VSpace(6)
-        if (p.spatialOn && !convOn) {
+        if (spatialOn && !convOn) {
             Hint("⚠ 지금은 컨볼루션이 꺼져 있어서 안 걸려요.", C.Orange)
             TextButton({ ask = true }) { Text("컨볼루션 시작", color = C.Accent) }
-        } else if (!home) {
-            Hint("PC 에서 만든 HRTF 크로스피드(5128 머리 측정 기반)예요. 켜도 가운데 소리 음색은 그대로예요. " +
-                "좌우 소리를 섞어야 해서 컨볼루션 모드에서만 걸려요." +
-                if (p.hasReverb) " 리버브는 작은 방의 짧은 울림이에요 (켜도 음색은 그대로 맞춤)." else "")
+        }
+        More {
+            Hint("5128 머리 측정 HRTF 로 만든 크로스피드예요. 헤드폰 측정·EQ 와 상관없는 고정 필터라 어떤 프로필에서든 똑같이 걸려요. " +
+                "켜도 가운데 소리의 음색·크기는 그대로예요. 리버브는 작은 방의 짧은 울림이에요 (켜도 음색은 그대로 맞춤). " +
+                "좌우 소리를 섞어야 해서 컨볼루션 모드에서만 걸려요.")
         }
         if (convMsg.isNotEmpty()) Hint(convMsg, C.Red)
     }
@@ -102,7 +102,7 @@ fun SpatialCard(p: Profile, home: Boolean = false) {
                 TextButton({
                     ask = false; convMsg = ""
                     if (mode != "conv") AppState.setAttachMode("conv")
-                    if (!p.spatialOn) AppState.upsert(p.copy(spatialOn = true))
+                    AppState.setSpatialOn(true)
                     startConv()
                 }) { Text(if (mode == "conv") "시작" else "바꾸고 시작", color = C.Accent) }
             },
@@ -113,14 +113,15 @@ fun SpatialCard(p: Profile, home: Boolean = false) {
 
 /** 리버브 양 0~100% (5% 단위). 놓을 때 저장 → 그때 리버브를 다시 계산(크로스페이드로 바뀜) */
 @Composable
-private fun AmountSlider(p: Profile) {
-    var v by remember { mutableFloatStateOf(p.roomAmount.toFloat()) }
-    LaunchedEffect(p.roomAmount) { v = p.roomAmount.toFloat() }
+private fun AmountSlider() {
+    val amount by AppState.reverbAmount.collectAsState()
+    var v by remember { mutableFloatStateOf(amount.toFloat()) }
+    LaunchedEffect(amount) { v = amount.toFloat() }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("양", fontSize = 15.sp)
         Slider(
             value = v, onValueChange = { v = (it / 5).roundToInt() * 5f },
-            onValueChangeFinished = { if (v.toDouble() != p.roomAmount) AppState.upsert(p.copy(reverbAmount = v.toDouble())) },
+            onValueChangeFinished = { if (v.toDouble() != amount) AppState.setReverbAmount(v.toDouble()) },
             valueRange = 0f..100f, steps = 19, modifier = Modifier.weight(1f),
             colors = SliderDefaults.colors(thumbColor = C.Accent, activeTrackColor = C.Accent),
         )

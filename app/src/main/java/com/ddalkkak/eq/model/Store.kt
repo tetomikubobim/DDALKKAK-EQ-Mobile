@@ -28,9 +28,18 @@ class Store(private val ctx: Context) {
 
     fun irFile(id: String, rate: Int) = File(irDir, "${id}_$rate.wav")
     /** 리버브 FIR (입력 L / R 마다 스테레오 wav). irDir 에 있어서 지우기·백업이 같이 됨 */
-    fun reverbFile(id: String, side: String) = File(irDir, "${id}_reverb_$side.wav")
-    /** 리버브 파일 이름표: 구운 FIR (L·R) · 100% 방 IR (room_L·room_R) */
-    val reverbSides = listOf("L", "R", "room_L", "room_R")
+
+    // ----- 크로스피드 · 리버브 (앱 설정: 측정과 무관해서 프로필과 따로) -----
+    var spatialOn: Boolean
+        get() = prefs.getBoolean("spatialOn", false)
+        set(v) = prefs.edit().putBoolean("spatialOn", v).apply()
+    var reverbOn: Boolean
+        get() = prefs.getBoolean("reverbOn", false)
+        set(v) = prefs.edit().putBoolean("reverbOn", v).apply()
+    /** 리버브 양 % (음수 = 아직 안 정함 → 내장 기본값) */
+    var reverbAmount: Float
+        get() = prefs.getFloat("reverbAmount", -1f)
+        set(v) = prefs.edit().putFloat("reverbAmount", v).apply()
 
     private val firDir = File(ctx.filesDir, "fir").apply { mkdirs() }
     fun firFile(id: String) = File(firDir, "$id.wav")

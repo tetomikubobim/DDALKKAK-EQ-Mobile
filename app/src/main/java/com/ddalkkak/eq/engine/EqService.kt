@@ -157,13 +157,14 @@ class EqService : Service() {
             }
         }
         scope.launch {
-            // 컨볼루션 IR: 프로필·비교 상태가 바뀌면 다시 만듦
+            // 컨볼루션 IR: 프로필·비교 상태·크로스피드 프리앰프가 바뀌면 다시 만듦
             combine(AppState.profiles, AppState.activeId, AppState.compare, AppState.bypass, AppState.convRunning) { ps, id, cmp, byp, on ->
-                if (on) arrayOf(ps.firstOrNull { it.id == id }, cmp, byp) else null
-            }.distinctUntilChanged().collect { a ->
+                if (on) Triple(ps.firstOrNull { it.id == id }, cmp, byp) else null
+            }.combine(spatialHeadroom()) { a, hr -> a?.let { it to hr } }.distinctUntilChanged().collect { a ->
                 val c = conv ?: return@collect
-                val p = a?.get(0) as com.ddalkkak.eq.model.Profile? ?: return@collect
-                val ir = convIr(p, a[1] as Boolean, a[2] as Boolean)
+                val (t, hr) = a ?: return@collect
+                val p = t.first ?: return@collect
+                val ir = convIr(p, t.second, t.third, hr)
                 // 같은 IR 이면 그대로 (리버브 양만 바꿨을 때 등 — 새로 만들면 컨볼루션 기록이 지워져 딸깍 소리)
                 val last = lastIr
                 if (c === lastIrConv && last != null && last.size == ir.size && last.indices.all { last[it].contentEquals(ir[it]) }) return@collect
@@ -171,15 +172,13 @@ class EqService : Service() {
             }
         }
         scope.launch {
-            // 크로스피드·리버브: IR 과 따로 (잠깐 끄고 비교할 때 IR·프리앰프는 그대로 → 음량 맞음)
-            combine(AppState.profiles, AppState.activeId, AppState.compare, AppState.bypass, AppState.convRunning) { ps, id, cmp, byp, on ->
-                if (on) arrayOf(ps.firstOrNull { it.id == id }, cmp, byp) else null
-            }.combine(AppState.spatialBypass) { a, sb -> a?.plus(sb) }
-                .distinctUntilChanged { x, y -> x.contentEquals(y) }.collect { a ->
-                    val c = conv ?: return@collect
-                    val p = a?.get(0) as com.ddalkkak.eq.model.Profile? ?: return@collect
-                    applySpatial(c, p, a[1] as Boolean, a[2] as Boolean)
-                }
+            // 크로스피드·리버브 (앱 설정, 프로필과 무관). 잠깐 끄고 비교할 때 IR·프리앰프는 그대로 → 음량 맞음
+            combine(AppState.compare, AppState.bypass, AppState.convRunning, AppState.spatialBypass, spatialSetting()) { cmp, byp, on, sb, st ->
+                if (on) listOf(cmp && byp || sb, st) else null
+            }.distinctUntilChanged().collect { a ->
+                val c = conv ?: return@collect
+                applySpatial(c, (a ?: return@collect)[0] as Boolean)
+            }
         }
         scope.launch {
             // 제외한 앱이 바뀌면 캡처를 다시 (제외 앱은 캡처에서도 빼서 원래 소리 그대로)
@@ -244,10 +243,7 @@ class EqService : Service() {
             }
             Notifier.ACTION_STOP -> { AppState.setEnabled(false); stopSelf() }
             Notifier.ACTION_START -> if (AppState.active != null) AppState.setEnabled(true) else stopSelf()
-            Notifier.ACTION_SPATIAL -> AppState.active?.takeIf { it.spatial != null }?.let {
-                AppState.spatialBypass.value = false
-                AppState.upsert(it.copy(spatialOn = !it.spatialOn))
-            }
+            Notifier.ACTION_SPATIAL -> AppState.setSpatialOn(!AppState.spatialOn.value)
         }
         return START_STICKY
     }
@@ -285,18 +281,24 @@ class EqService : Service() {
         runCatching { packageManager.getPackageUid(it, 0) }.getOrNull()
     }
 
-    /** 크로스피드·리버브 (원음 비교 중 · 크로스피드 비교로 잠깐 끈 동안은 끔) */
-    private fun applySpatial(c: ConvEngine, p: com.ddalkkak.eq.model.Profile, compare: Boolean, bypass: Boolean) {
-        if (!p.spatialActive || (compare && bypass) || AppState.spatialBypass.value) { c.setSpatial(null); return }
-        val rv = if (p.reverbActive) runCatching { AppState.reverbIrs(p) }.getOrNull() else null
-        c.setSpatial(p.spatial, rv, if (rv != null) AppState.reverbKey(p) else null)
+    private fun spatialSetting() = combine(AppState.spatialOn, AppState.reverbOn, AppState.reverbAmount) { on, rv, amt -> Triple(on, rv, amt) }
+    private fun spatialHeadroom() = spatialSetting().map { (on, rv, amt) -> SpatialFx.headroomDb(on, rv, amt) }
+
+    /** 크로스피드·리버브 (내장 모델, 앱 설정). off: 원음 비교 중 · 크로스피드 끄고 비교 중 */
+    private fun applySpatial(c: ConvEngine, off: Boolean) {
+        val m = SpatialFx.model
+        if (m == null || off || !AppState.spatialOn.value) { c.setSpatial(null); return }
+        val amt = AppState.reverbAmount.value
+        val rv = if (SpatialFx.reverbActive(AppState.reverbOn.value, amt)) runCatching { SpatialFx.reverbIrs(amt) }.getOrNull() else null
+        c.setSpatial(m, rv, if (rv != null) amt else null)
     }
 
     /** 컨볼루션 IR: PEQ + 좌우 + 프리앰프 (비교 모드면 음량 맞춤 게인, 원음 쪽은 델타 IR).
      *  크로스피드(+리버브)를 쓰면 그게 더할 수 있는 만큼(headroom) 프리앰프를 더 내림 */
-    private fun convIr(p: com.ddalkkak.eq.model.Profile, compare: Boolean, bypass: Boolean): List<FloatArray> {
+    private fun convIr(p: com.ddalkkak.eq.model.Profile, compare: Boolean, bypass: Boolean,
+                       spatialHeadroomDb: Double = AppState.spatialHeadroomDb()): List<FloatArray> {
         // 크로스피드를 쓰면 프리앰프를 더 내림 → 꺼짐 비교 음량도 그 프리앰프 기준으로
-        val pre = p.preamp - p.spatialHeadroomDb
+        val pre = p.preamp - spatialHeadroomDb
         val off = if (compare) com.ddalkkak.eq.dsp.Eq.compareGains(com.ddalkkak.eq.dsp.Eq.loudnessOffsetDb(p.filters, pre, p.channels()))
             else 0.0 to 0.0
         if (compare && bypass) {
@@ -305,7 +307,7 @@ class EqService : Service() {
         }
         val fir = AppState.fir(p) ?: return com.ddalkkak.eq.dsp.Convolver.irFor(p.filters, pre + off.first, p.channels())
         // 사용자 FIR: (PEQ + 좌우 + 프리앰프 IR) * FIR, 또는 FIR 만이면 (좌우 IR) * FIR
-        val base = if (p.firOnly) com.ddalkkak.eq.dsp.Convolver.irFor(emptyList(), off.first - p.spatialHeadroomDb, p.channels())
+        val base = if (p.firOnly) com.ddalkkak.eq.dsp.Convolver.irFor(emptyList(), off.first - spatialHeadroomDb, p.channels())
             else com.ddalkkak.eq.dsp.Convolver.irFor(p.filters, pre + off.first, p.channels())
         val g = Math.pow(10.0, p.firGainDb / 20).toFloat()
         return base.mapIndexed { c, h ->
@@ -348,9 +350,9 @@ class EqService : Service() {
             val c = ConvEngine(this, proj)
             AppState.active?.let {
                 c.setIr(convIr(it, AppState.compare.value, AppState.bypass.value))
-                applySpatial(c, it, AppState.compare.value, AppState.bypass.value)
             }
             AppState.spatialBypass.value = false
+            applySpatial(c, AppState.compare.value && AppState.bypass.value)
             c.start(excludedUids())
             conv = c
             synchronized(this) { preConvSessions.clear(); preConvSessions += live.keys }
@@ -373,10 +375,8 @@ class EqService : Service() {
         if (was) reconcile()
     }
 
-    /** 알림의 크로스피드 버튼: null = 안 보임 (크로스피드 없는 프로필 · 컨볼루션 아님), true/false = 지금 켜짐/꺼짐 */
-    private fun spatialState() = combine(AppState.profiles, AppState.activeId, AppState.convRunning) { ps, id, on ->
-        if (!on) null else ps.firstOrNull { it.id == id }?.takeIf { it.spatial != null }?.spatialOn
-    }
+    /** 알림의 크로스피드 버튼: null = 안 보임 (컨볼루션 아님), true/false = 지금 켜짐/꺼짐 */
+    private fun spatialState() = combine(AppState.spatialOn, AppState.convRunning) { sp, on -> if (on) sp else null }
 
     private fun updateNotification(text: String, spatial: Boolean?) {
         getSystemService(NotificationManager::class.java).notify(Notifier.ID_ON, Notifier.build(this, true, text, spatial))

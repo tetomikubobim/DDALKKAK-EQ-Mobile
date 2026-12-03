@@ -115,10 +115,8 @@ fun HomeScreen(modifier: Modifier, onOpenProfiles: () -> Unit, onOpenLink: () ->
             }
         }
 
-        if (active?.spatial != null) {
-            SectionLabel("HRTF 크로스피드")
-            SpatialCard(active, home = true)
-        }
+        SectionLabel("HRTF 크로스피드")
+        SpatialCard()
 
         SectionLabel("적용 방식")
         ApplyModeCard(enabled, mode, sessions)

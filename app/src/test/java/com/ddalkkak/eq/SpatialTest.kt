@@ -2,7 +2,6 @@ package com.ddalkkak.eq
 
 import com.ddalkkak.eq.dsp.SpatialIir
 import com.ddalkkak.eq.dsp.SpatialModel
-import com.ddalkkak.eq.model.Profile
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -12,7 +11,8 @@ import kotlin.math.abs
 
 /** 가상 스피커 IIR 이 PC(app/core/spatial.py)와 같은 출력인지 (docs/mobile/golden.json 의 spatial). */
 class SpatialTest {
-    private val g = JSONObject(javaClass.classLoader!!.getResource("golden.json").readText()).getJSONObject("spatial")
+    private val root = JSONObject(javaClass.classLoader!!.getResource("golden.json").readText())
+    private val g = root.getJSONObject("spatial")
     private val m = SpatialModel.parse(g.getJSONObject("model"))!!
 
     private fun input(n: Int): FloatArray = FloatArray(2 * n).also { it[0] = 1f; it[2 * 3 + 1] = 0.5f }
@@ -69,31 +69,19 @@ class SpatialTest {
         }
     }
 
-    @Test fun profileRoundTrip() {
-        val b = JSONObject().put("format", "ddalkkak-mobile").put("version", 1)
-            .put("profile", JSONObject().put("name", "x")).put("peq", JSONObject().put("preamp", -3.0).put("filters", org.json.JSONArray()))
-            .put("spatial", g.getJSONObject("model"))
-        val p = Profile.fromBundle(b, "pc")
-        assertNotNull(p.spatial); assertTrue(p.spatialActive)
-        assertTrue(!p.hasReverb && !p.reverbActive && kotlin.math.abs(p.spatialHeadroomDb - m.headroomDb) < 1e-9)
-        b.getJSONObject("spatial").put("room", true).put("reverb", JSONObject().put("headroom_db", 3.8))
-        val pr = Profile.fromBundle(b, "pc")
-        assertTrue(pr.hasReverb && pr.reverbActive && pr.spatialHeadroomDb == 3.8)
-        assertEquals(pr, Profile.fromJson(pr.toJson()))
-        assertTrue(!pr.copy(spatialOn = false).reverbActive)
-        assertEquals(p, Profile.fromJson(p.toJson()))
-        // PC v1.3.1+: 100% 방 IR + 양별 headroom 표 → 폰에서 양 조절
-        b.getJSONObject("spatial").getJSONObject("reverb").put("amount", 40)
-            .put("room", JSONObject().put("taps", 19200).put("drr_db", 9.0).put("drr_span_db", 12.0))
-            .put("headroom_table", org.json.JSONArray("[[0, 3.0], [10, 3.2], [50, 3.6], [100, 4.0]]"))
-        val rm = Profile.fromBundle(b, "pc")
-        assertTrue(rm.hasRoom && rm.roomAmount == 40.0 && rm.spatialHeadroomDb == 3.6)
-        val rm2 = rm.copy(reverbAmount = 100.0)
-        assertTrue(rm2.spatialHeadroomDb == 4.0)
-        assertEquals(rm2, Profile.fromJson(rm2.toJson()))
-        assertTrue(Profile.fromJson(rm2.toJson()).let { it.hasRoom && it.roomAmount == 100.0 && it.spatial!!.roomIr!!.headroom.size == 4 })
-        assertTrue("양 0% = 리버브 끔", !rm.copy(reverbAmount = 0.0).reverbActive && rm.copy(reverbAmount = 0.0).spatialHeadroomDb == m.headroomDb)
-        val old = Profile.fromBundle(b.also { it.remove("spatial") }, "pc")
-        assertTrue(old.spatial == null && !old.spatialActive)
+    /** 앱에 내장한 모델·방 IR(assets/spatial) = PC 기준값 (PC 에서 모델을 바꾸면 assets 도 다시 복사해야 함) */
+    @Test fun builtinMatchesPc() {
+        val dir = java.io.File("src/main/assets/spatial")
+        val b = JSONObject(java.io.File(dir, "spatial_builtin.json").readText())
+        assertEquals(m, SpatialModel.parse(b.getJSONObject("model")))
+        val room = com.ddalkkak.eq.dsp.RoomInfo.parse(b.getJSONObject("reverb"))
+        assertNotNull(room)
+        val rg = root.getJSONObject("reverb")
+        assertTrue(room!!.taps == rg.getInt("taps") && room.drrDb == rg.getDouble("drr_db") && room.headroom.size == 11)
+        for ((i, side) in listOf("L", "R").withIndex()) {
+            val mine = com.ddalkkak.eq.dsp.Fir.parse(java.io.File(dir, "room_$side.wav").readBytes()).data.channels
+            val gold = com.ddalkkak.eq.dsp.Fir.parse(javaClass.classLoader!!.getResource(rg.getJSONArray("room").getString(i)).readBytes()).data.channels
+            assertTrue(mine.size == 2 && mine.indices.all { mine[it].contentEquals(gold[it]) })
+        }
     }
 }

@@ -9,6 +9,7 @@ import kotlin.math.roundToInt
  * HRTF 크로스피드 (앞 ±30° 스피커, IIR) — PC app/core/spatial.py 와 같은 계산.
  * 채널마다 c = center(x) → 왼쪽 = ipsi(c_L) + contra(c_R 를 delay 샘플 늦춤), 오른쪽은 거꾸로.
  * 좌우를 섞어야 해서 DynamicsProcessing(채널마다 따로)으론 못 하고, 컨볼루션(재생 캡처) 경로 앞에 둠.
+ * 측정과 무관한 고정 필터라 앱에 내장 (engine/SpatialFx), 프로필과 따로 켬.
  */
 data class SpatialPath(val gainDb: Double, val filters: List<Filter>) {
     fun toJson(): JSONObject = JSONObject().put("gain_db", gainDb).put("filters", Profile.filtersJson(filters))
@@ -27,52 +28,33 @@ data class SpatialModel(
     /** 두 경로가 같은 위상으로 더해질 때 늘어나는 크기 (dB) → 프리앰프를 그만큼 더 내림 */
     val headroomDb: Double,
     val angle: Double = 30.0,
-    /** PC 에서 리버브를 켰는지 (폰에서 처음 켜 둘지) */
-    val room: Boolean = false,
-    /** 리버브 FIR 이 있으면 그 때 늘어나는 크기 (dB). null = 리버브 없음 (예전 PC) */
-    val reverbHeadroomDb: Double? = null,
-    /** 폰에서 양 조절 (PC v1.3.1+): 100% 방 IR 정보. null = PC 가 구운 FIR 하나만 (양 고정) */
-    val roomIr: RoomInfo? = null,
 ) {
     fun delaySamples(fs: Int): Int = (delayUs * fs / 1e6).roundToInt()
 
     fun toJson(): JSONObject = JSONObject().put("delay_us", delayUs).put("center", center.toJson()).put("ipsi", ipsi.toJson())
-        .put("contra", contra.toJson()).put("headroom_db", headroomDb).put("angle", angle).put("room", room)
-        .also { o ->
-            reverbHeadroomDb?.let { hr ->
-                val r = JSONObject().put("headroom_db", hr)
-                roomIr?.let { r.put("amount", it.amount); r.put("room", it.toJson()); r.put("headroom_table", it.tableJson()) }
-                o.put("reverb", r)
-            }
-        }
+        .put("contra", contra.toJson()).put("headroom_db", headroomDb).put("angle", angle)
 
     companion object {
         fun parse(o: JSONObject?): SpatialModel? {
             if (o == null || !o.has("delay_us")) return null
             return SpatialModel(o.getDouble("delay_us"), SpatialPath.parse(o.optJSONObject("center")),
                 SpatialPath.parse(o.optJSONObject("ipsi")), SpatialPath.parse(o.optJSONObject("contra")),
-                o.optDouble("headroom_db", 3.0), o.optDouble("angle", 30.0), o.optBoolean("room", false),
-                o.optJSONObject("reverb")?.optDouble("headroom_db"), RoomInfo.parse(o.optJSONObject("reverb")))
+                o.optDouble("headroom_db", 3.0), o.optDouble("angle", 30.0))
         }
     }
 }
 
-/** 리버브 양 조절 정보: 방 IR 크기 기준 · PC 에서 정한 양 · 양별 headroom 표 */
+/** 리버브 (내장 100% 방 IR) 기준값 · 기본 양 · 양별 headroom 표 (assets/spatial/spatial_builtin.json 의 reverb) */
 data class RoomInfo(val taps: Int, val drrDb: Double, val drrSpanDb: Double, val amount: Double,
                     val headroom: List<Pair<Double, Double>>) {
     fun headroomDb(amount: Double): Double = RoomReverb.headroomAt(headroom, amount)
 
-    fun toJson(): JSONObject = JSONObject().put("taps", taps).put("drr_db", drrDb).put("drr_span_db", drrSpanDb)
-    fun tableJson(): org.json.JSONArray = org.json.JSONArray(headroom.map { org.json.JSONArray().put(it.first).put(it.second) })
-
     companion object {
-        /** bundle.spatial.reverb (또는 저장한 것) → 없으면 null */
         fun parse(rv: JSONObject?): RoomInfo? {
-            val r = rv?.optJSONObject("room") ?: return null
-            val t = rv.optJSONArray("headroom_table") ?: return null
+            val t = rv?.optJSONArray("headroom_table") ?: return null
             val tab = List(t.length()) { t.getJSONArray(it).let { a -> a.getDouble(0) to a.getDouble(1) } }
-            if (tab.isEmpty() || r.optInt("taps", 0) <= 0) return null
-            return RoomInfo(r.getInt("taps"), r.optDouble("drr_db", 9.0), r.optDouble("drr_span_db", 12.0),
+            if (tab.isEmpty() || rv.optInt("taps", 0) <= 0) return null
+            return RoomInfo(rv.getInt("taps"), rv.optDouble("drr_db", 9.0), rv.optDouble("drr_span_db", 12.0),
                 rv.optDouble("amount", 50.0), tab)
         }
     }

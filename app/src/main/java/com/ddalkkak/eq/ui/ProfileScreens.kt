@@ -358,11 +358,6 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
         SectionLabel("FIR 필터")
         FirCard(p)
 
-        if (p.spatial != null) {
-            SectionLabel("HRTF 크로스피드")
-            SpatialCard(p)
-        }
-
         SectionLabel("좌우 밸런스")
         Card(onClick = onBalance) {
             val ch = p.balanceChannels()
