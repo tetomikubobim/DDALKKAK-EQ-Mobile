@@ -47,7 +47,7 @@ fun wantDb(p: Profile, f: DoubleArray): DoubleArray {
 fun profileCurves(p: Profile): List<Curve> {
     val f = p.graphFreq ?: com.ddalkkak.eq.dsp.geomspace(20.0, 20000.0, 241)
     val out = ArrayList<Curve>()
-    p.measurement?.let { out += Curve(f, it, Color(0xFF111111), 1.4f, false, "측정치") }
+    p.measurement?.let { out += Curve(f, it, C.Ink, 1.4f, false, "측정치") }
     p.target?.let { out += Curve(f, it, C.Accent, 2f, true, "타겟") }
     val eq = wantDb(p, f)
     p.measurement?.let { m -> out += Curve(f, DoubleArray(f.size) { m[it] + eq[it] }, C.Blue, 2.2f, false, "예상 보정 결과") }

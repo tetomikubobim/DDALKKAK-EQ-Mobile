@@ -71,6 +71,7 @@ class SessionWatcher(
 
     fun stop() {
         am.unregisterAudioPlaybackCallback(cb)
+        AppState.playingApps.value = emptySet()
         handler.removeCallbacks(poll)
         handler.removeCallbacks(rescan)
         handler.post {
@@ -98,9 +99,27 @@ class SessionWatcher(
         }
         if (found.isEmpty() && !hasDump) method = "세션 번호가 가려져 있음 → DUMP 권한 필요"
         AppState.detectMethod.value = method
+        AppState.playingApps.value = playingPkgs(configs)
         for ((s, pkg) in found) if (s !in known && onFound(s, pkg, method)) known += s
         failed.retainAll(found.keys)
         for (s in known.filter { it !in found }) { known.remove(s); onGone(s) }
+    }
+
+    /** 지금 실제로 소리를 내는(started) 미디어 앱. 앱 번호가 가려져 있으면 DUMP 권한으로 dumpsys 에서 */
+    private fun playingPkgs(configs: List<AudioPlaybackConfiguration>): Set<String> {
+        val uid = Regex("""u/pid:(-?\d+)/""")
+        fun pkgs(lines: Sequence<String>): Set<String> = lines
+            .filter { it.contains("state:started") && !it.contains("SoundPool") &&
+                (it.contains("USAGE_MEDIA") || it.contains("USAGE_GAME") || it.contains("USAGE_UNKNOWN")) }
+            .mapNotNull { uid.find(it)?.groupValues?.get(1)?.toIntOrNull() }
+            .filter { it > 0 && it != ownUid }
+            .mapNotNull { ctx.packageManager.getNameForUid(it) }.toSet()
+        val pub = configs.map { it.toString() }
+        if (pub.none { it.contains("u/pid:-1/") } || !hasDump) return pkgs(pub.asSequence())
+        return try {
+            val p = ProcessBuilder("dumpsys", "audio").redirectErrorStream(true).start()
+            p.inputStream.bufferedReader().useLines { l -> pkgs(l.filter { it.contains("AudioPlaybackConfiguration") }) }.also { p.waitFor() }
+        } catch (e: Exception) { emptySet() }
     }
 
     /** 'dumpsys audio' 의 재생 목록에서 미디어 재생(started/paused) 세션. 자기 앱은 뺌. */

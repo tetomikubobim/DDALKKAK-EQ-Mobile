@@ -22,6 +22,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import kotlin.math.abs
 import kotlin.random.Random
 
 /** 타겟·개인화·레시피 계산이 PC(golden_phone.json)와 같은지 */
@@ -156,6 +157,23 @@ class TuneTest {
         assertEquals(x0, ps.x, 1e-12); assertEquals(0, ps.rounds)
     }
 
+    /** 흔들림 (PC test_core 와 같음): 위 계단엔 -1, 아래 계단엔 -5 처럼 답하면 흔들림, '여기서 확정'이면 아님, 한결같으면 아님 */
+    @Test fun shakyStaircase() {
+        fun answer(ps: PairedBandStaircase, t: (Int) -> Double) {
+            while (!ps.done) { val d = ps.x - t(ps.cur); ps.choose(if (kotlin.math.abs(d) < 0.4) "same" else if (d > 0) "high" else "low") }
+        }
+        for (seed in 0 until 4) {
+            val ps = PairedBandStaircase(start = 0.0, rng = Random(seed))
+            answer(ps) { if (it == 0) -1.0 else -5.0 }
+            org.junit.Assert.assertTrue(ps.shaky)
+            ps.undo(); ps.finish()
+            org.junit.Assert.assertTrue(ps.done && !ps.shaky)
+            val ok = PairedBandStaircase(start = 0.0, rng = Random(seed))
+            answer(ok) { -1.3 }
+            org.junit.Assert.assertFalse(ok.shaky)
+        }
+    }
+
     /** PC AppState 흐름: 같은 기기 보정 + 취향 + 개인화 → 같은 최종 필터 · 같은 기기 보정 타겟 */
     @Test fun pipeline() {
         val p = g.getJSONObject("pipeline")
@@ -202,6 +220,14 @@ class TuneTest {
         assertEquals(r.deviceFit, n.deviceFit)
         val diff = q.filters.filter { f -> p.filters.none { it.type == f.type && kotlin.math.abs(it.fc - f.fc) < 0.06 && kotlin.math.abs(it.gain - f.gain) < 0.006 } }
         assertTrue("바뀐 필터 $diff", diff.isNotEmpty() && diff.all { it.fc in 7000.0..9000.0 })
+        // 저장 왕복 뒤에도 PC 레시피가 남고, 'PC 값으로' 하면 필터·레시피 둘 다 PC 그대로
+        val q2 = Profile.fromJson(JSONObject(q.toJson().toString()))
+        assertEquals(q, q2)
+        assertEquals(r, q2.recipePc)
+        val back = (q2.recipePc!!.applyTo(q2)).copy(filters = q2.filtersFromPc)
+        assertEquals(r, back.recipe)
+        assertTrue(back.recipe!!.matches(back.filters))
+        assertTrue(!back.filtersEdited)
         // 취향: C1 근처를 골랐던 값 → 프리셋으로 붙음
         val (pr, name, _) = r.applyPref(4.2, -3.4)
         assertTrue(name.startsWith("C1"))
@@ -217,11 +243,24 @@ class TuneTest {
     }
 
     @Test fun sweep() {
-        // 3번 다 비슷한 곳 + 한 번만 누른 곳 → 하나만
-        val lag = Math.pow(2.0, Math.log(Sweep.HI / Sweep.LO) / Math.log(2.0) / Sweep.SWEEP_S * Sweep.REACTION_S)
-        val est = Sweep.estimate(listOf(1 to 7000 * lag, 2 to 7100 * lag, 3 to 6950 * lag, 2 to 11000.0))
+        // 슬라이더 ↔ 주파수 (로그 간격), ◀ ▶
+        assertEquals(Sweep.LO, Sweep.posToFreq(0.0), 1e-9); assertEquals(Sweep.HI, Sweep.posToFreq(1.0), 1e-6)
+        assertEquals(8800.0, Sweep.posToFreq(Sweep.freqToPos(8800.0)), 1e-6)
+        assertEquals(Sweep.HI, Sweep.stepFreq(12990.0, 5), 0.0)
+        // 가까이 여러 번 표시 → 하나 (기하 평균), 떨어진 곳은 따로
+        val est = Sweep.merge(listOf(7000.0, 7100.0, 6950.0))
         assertEquals(1, est.size)
-        assertTrue(est[0] in 6900.0..7150.0)
+        assertTrue(est[0] in 6990.0..7030.0)
+        assertEquals(2, Sweep.merge(listOf(9100.0, 6200.0, 6300.0, 9000.0)).size)
+        // 톤: 주파수를 바꿔도 끊김 없음, 평평한 레벨이면 RMS = 그 dB
+        val t = com.ddalkkak.eq.engine.Tone({ -30.0 }, 6000.0)
+        val y = FloatArray(48000) { t.next().toFloat() }
+        assertTrue(abs(y[0]) < 1e-3)
+        val rms = Math.sqrt(y.drop(24000).sumOf { it.toDouble() * it } / 24000)
+        assertEquals(-30.0, 20 * Math.log10(rms), 0.1)
+        t.freq = 9000.0
+        val y2 = t.next().toFloat()
+        assertTrue(abs(y2 - y.last()) < 0.05)
         val moved = Sweep.assign(est, listOf("6k" to 6000.0, "8k" to 8000.0, "10k" to 10000.0))
         assertEquals(setOf("8k"), moved.keys)            // 7k: 8k 까지 0.19옥타브 < 6k 까지 0.22
         assertEquals(7000.0, moved.getValue("8k"), 60.0)

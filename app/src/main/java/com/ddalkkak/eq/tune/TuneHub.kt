@@ -9,7 +9,8 @@ object TuneHub {
     @Volatile private var index: Squig.Index? = null
 
     /** Squiglink 에서 고른 측정 → 새 프로필 화면으로 넘길 때 */
-    data class Measured(val channels: List<DoubleArray>, val source: String, val name: String, val db: Squig.DB? = null)
+    /** pick: -1 = L·R 평균, i = i 번째 채널만 */
+    data class Measured(val channels: List<DoubleArray>, val source: String, val name: String, val db: Squig.DB? = null, val pick: Int = -1)
     @Volatile var pending: Measured? = null
 
     @Synchronized
@@ -38,7 +39,7 @@ object TuneHub {
 
     /** 새 레시피 (측정 + 타겟) */
     fun newRecipe(ctx: Context, m: Measured, spec: TargetSpec): Recipe =
-        Recipe(TargetInfo.of(spec), m.channels, measSource = m.source, df = df(ctx, spec.rig, spec.kind))
+        Recipe(TargetInfo.of(spec), m.channels, measPick = m.pick, measSource = m.source, df = df(ctx, spec.rig, spec.kind))
 
     /** 타겟만 바꾼 레시피 (PC select_target: 그 타겟 기본 취향·틸트, 선보정 기준이 바뀌면 AutoEQ 다시) */
     fun withTarget(ctx: Context, r: Recipe, spec: TargetSpec): Recipe {

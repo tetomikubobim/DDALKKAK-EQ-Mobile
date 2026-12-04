@@ -6,6 +6,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.padding
@@ -45,7 +47,21 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         AppState.init(this)
         enableEdgeToEdge()
-        setContent { DdTheme { App() } }
+        setContent {
+            val theme by AppState.theme.collectAsState()
+            val dark = when (theme) { "dark" -> true; "light" -> false; else -> androidx.compose.foundation.isSystemInDarkTheme() }
+            // 상태바·내비게이션바 아이콘 색을 바탕에 맞춤 (앱에서 고정한 경우도)
+            androidx.compose.runtime.LaunchedEffect(dark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (dark) androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                        else androidx.activity.SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+                    navigationBarStyle = if (dark) androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                        else androidx.activity.SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+                )
+                window.decorView.setBackgroundColor(if (dark) 0xFF121214.toInt() else android.graphics.Color.WHITE)
+            }
+            DdTheme(dark) { App() }
+        }
         autoUpdate()
     }
 
@@ -112,7 +128,7 @@ private fun replaceMeasurement(id: String, m: com.ddalkkak.eq.tune.TuneHub.Measu
     val p = AppState.profiles.value.firstOrNull { it.id == id } ?: return
     val r = p.recipe ?: return
     Thread({
-        val (n, _) = r.copy(channels = m.channels, measPick = -1, measSource = m.source).fit()
+        val (n, _) = r.copy(channels = m.channels, measPick = m.pick, measSource = m.source).fit()
         val q = AppState.profiles.value.firstOrNull { it.id == id } ?: return@Thread
         android.os.Handler(android.os.Looper.getMainLooper()).post { AppState.upsert(n.applyTo(q)) }
     }, "refit").start()

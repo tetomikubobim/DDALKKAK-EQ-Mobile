@@ -17,7 +17,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -120,6 +119,14 @@ fun SettingsScreen(modifier: Modifier, onOpenLink: () -> Unit) {
             if (deviceMap.isEmpty()) Hint("연결은 프로필 화면의 '지금 출력에 연결'에서 해요.")
         }
 
+        SectionLabel("화면")
+        Card {
+            val theme by AppState.theme.collectAsState()
+            Text("테마", fontSize = 16.sp)
+            VSpace(6)
+            Segmented(listOf("system" to "폰 설정 따라", "light" to "밝게", "dark" to "어둡게"), theme, { AppState.setTheme(it) })
+        }
+
         SectionLabel("동작")
         Card {
             SettingSwitch("재부팅 뒤 자동 시작", null, bootStart) { AppState.setBootStart(it) }
@@ -157,7 +164,7 @@ fun SettingsScreen(modifier: Modifier, onOpenLink: () -> Unit) {
                     Column(Modifier.weight(1f)) {
                         Text(appLabel(ctx, pkg), fontSize = 15.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (pkg in eqPkgs) Badge("EQ 적용 중", C.Green)
+                            if (pkg in eqPkgs) Badge("EQ 적용 중", C.Accent)
                             else if (pkg in playingPkgs) Badge("재생 중", C.Text2)
                             if (pkg in excluded) Badge("제외", C.Orange)
                             if (mode == "conv" && pkg in noCapture) Badge("캡처 안 됨 → 일반 EQ", C.Text2)
@@ -218,7 +225,7 @@ fun SettingsScreen(modifier: Modifier, onOpenLink: () -> Unit) {
             }
             HorizontalDivider(color = C.Line)
             val ignoring = remember(resumeTick) { isIgnoringBattery(ctx) }
-            KeyValue("배터리 최적화", if (ignoring) "제외됨" else "적용 중 (EQ 가 멈출 수 있음)", if (ignoring) C.Green else C.Orange)
+            KeyValue("배터리 최적화", if (ignoring) "제외됨" else "적용 중 (EQ 가 멈출 수 있음)", if (ignoring) C.Text else C.Orange)
             Row {
                 if (!ignoring) TextButton({ requestIgnoreBattery(ctx) }) { Text("최적화에서 제외", color = C.Accent) }
                 TextButton({ openAppDetails(ctx) }) { Text("앱 정보", color = C.Accent) }
@@ -229,9 +236,9 @@ fun SettingsScreen(modifier: Modifier, onOpenLink: () -> Unit) {
         SectionLabel("진단")
         Card {
             KeyValue("EQ 서비스", if (running) "동작 중" else if (enabled) "시작 안 됨" else "꺼짐",
-                if (running) C.Green else C.Text2)
+                if (running) C.Text else C.Text2)
             KeyValue("재생 앱 찾기", if (mode != "global") method else "전역 모드라 안 씀")
-            KeyValue("DUMP 권한", if (hasDump) "있음" else "없음", if (hasDump) C.Green else C.Orange)
+            KeyValue("DUMP 권한", if (hasDump) "있음" else "없음", if (hasDump) C.Text else C.Orange)
             if (!hasDump) {
                 Hint("유튜브처럼 재생을 알려 주지 않는 앱에도 걸려면 필요해요 (한 번 주면 계속 유지).")
                 More("권한 주는 법") { DumpGuide(resumeTick) }
@@ -276,7 +283,7 @@ private fun BackupCard() {
             msg = withContext(Dispatchers.IO) {
                 runCatching {
                     val n = ctx.contentResolver.openOutputStream(uri)!!.use { Backup.write(ctx, it, BuildConfig.VERSION_NAME) }
-                    "✔ 프로필 ${n}개와 설정을 저장했어요" to C.Green
+                    "✔ 프로필 ${n}개와 설정을 저장했어요" to C.Text
                 }.getOrElse { "⚠ 저장하지 못했어요: ${it.message}" to C.Red }
             }
         }
@@ -320,7 +327,7 @@ private fun BackupCard() {
                         msg = withContext(Dispatchers.IO) {
                             runCatching { Backup.apply(ctx, c, withSettings); null }.exceptionOrNull()
                         }?.let { "⚠ 복원하지 못했어요: ${it.message}" to C.Red }
-                            ?: run { AppState.reload(); "✔ 프로필 ${c.profiles.size}개를 복원했어요" to C.Green }
+                            ?: run { AppState.reload(); "✔ 프로필 ${c.profiles.size}개를 복원했어요" to C.Text }
                     }
                 }) { Text("복원", color = C.Accent) }
             },
@@ -417,7 +424,7 @@ private fun globalOn(ctx: android.content.Context, key: String): Boolean =
 @Composable
 private fun Step(n: Int, done: Boolean, text: String, button: String? = null, onClick: () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (done) "✔" else "$n", color = if (done) C.Green else C.Text2, fontSize = 14.sp,
+        Text(if (done) "✔" else "$n", color = if (done) C.Accent else C.Text2, fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(end = 8.dp))
         Text(text, fontSize = 13.sp, color = if (done) C.Text2 else C.Text, modifier = Modifier.weight(1f))
         if (button != null) TextButton(onClick) { Text(button, color = C.Accent, fontSize = 13.sp) }
@@ -440,7 +447,7 @@ fun DumpGuide(tick: Int = 0) {
         openSettings(ctx, android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
     }
     Step(3, false, "PC 에 USB 로 연결 → 폰에 뜨는 'USB 디버깅 허용'에서 허용 (화면 잠금을 풀어 둬요)")
-    Step(4, false, "PC 프로그램 → 내보내기 탭 → '📱 폰으로 보내기' → '폰 권한 설정'")
+    Step(4, false, "PC 프로그램 → 내보내기 탭 → '📱 폰으로 주고받기' → '폰 권한 설정'")
     Hint("데이터 케이블이어야 해요 (충전 전용 케이블이면 PC 에서 폰이 안 보여요). 끝나면 USB 디버깅은 꺼도 돼요.")
     VSpace(8)
     Text("adb 를 직접 쓴다면", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)

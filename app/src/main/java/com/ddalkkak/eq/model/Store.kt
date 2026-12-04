@@ -41,6 +41,11 @@ class Store(private val ctx: Context) {
         get() = prefs.getFloat("reverbAmount", -1f)
         set(v) = prefs.edit().putFloat("reverbAmount", v).apply()
 
+    /** 화면 테마: system | light | dark */
+    var theme: String
+        get() = prefs.getString("theme", "system") ?: "system"
+        set(v) = prefs.edit().putString("theme", v).apply()
+
     private val firDir = File(ctx.filesDir, "fir").apply { mkdirs() }
     fun firFile(id: String) = File(firDir, "$id.wav")
 

@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -12,7 +13,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -102,31 +102,34 @@ fun PrefScreen(modifier: Modifier, id: String, onBack: () -> Unit) {
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         BackTitle("취향 (저음 · 고음)", { AppState.preview.value = null; onBack() })
         Card {
-            Hint("음악 앱에서 평소 듣는 노래를 틀어 두고, 후보를 바꿔 가며 들어 보세요. 후보는 Harman 2025 연구의 청취자 그룹(C1~C4)·평균 값이고 " +
-                "체감 음량은 맞춰 뒀어요. 값은 고른 뒤에 보여줘요.")
-            if (!enabled) Hint("⚠ EQ 가 꺼져 있어요. 홈에서 EQ 를 켜야 후보가 들려요.", C.Orange)
-            else if (activeId != id) Hint("고르는 동안은 이 프로필의 후보가 들려요 (끝나면 원래 사용 중인 프로필로).")
-            if (!r.target.isMoa) Hint("지금 타겟(${r.target.name})은 그대로 두고 하만 그룹 간 차이만큼 저음·고음을 바꿔요.")
+            Text("음악을 틀어 두고 후보를 바꿔 들으며 골라요", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            VSpace(2)
+            Hint("평소 듣는 노래로. 후보끼리 체감 음량은 맞춰 뒀고, 값은 고른 뒤에 보여줘요.")
+            if (!enabled) { VSpace(4); Hint("⚠ EQ 가 꺼져 있어요. 홈에서 EQ 를 켜야 후보가 들려요.", C.Orange) }
+            More("자세히") {
+                Hint("후보는 Harman 2025 연구의 청취자 그룹(C1~C4)·평균 값이에요.")
+                if (activeId != id) Hint("고르는 동안은 이 프로필의 후보가 들리고, 끝나면 원래 사용 중인 프로필로 돌아가요.")
+                if (!r.target.isMoa) Hint("지금 타겟(${r.target.name})은 그대로 두고 하만 그룹 간 차이만큼 저음·고음을 바꿔요.")
+            }
         }
         when (stage) {
             null, "done" -> Card {
                 val pr = r.prefRel()
-                KeyValue("지금 취향", "저음 %+.1f · 고음 %+.1f (타겟 대비)".format(z1(pr.bass), z1(pr.treble)))
-                r.groupResult?.let { Hint(it) }
-                result?.let { VSpace(4); Text(it, fontSize = 15.sp) }
-                if (busy) CircularProgressIndicator(color = C.Accent)
-                VSpace(8)
+                KeyValue("지금 (타겟 대비)", "저음 %+.1f · 고음 %+.1f dB".format(z1(pr.bass), z1(pr.treble)))
+                result?.let { VSpace(4); Hint(it, C.Text) }
+                if (busy) { VSpace(4); CircularProgressIndicator(color = C.Accent) }
+                VSpace(10)
+                Button({ chosen.clear(); result = null; startStage("bass") }, Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text("취향 맞추기 시작") }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button({ chosen.clear(); result = null; startStage("bass") }, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text("취향 맞추기 시작") }
-                    OutlinedButton({ chosen.clear(); chosen["bass"] = r.pref.bass; startStage("treble") }) { Text("고음만", color = C.Accent) }
+                    TextButton({ chosen.clear(); chosen["bass"] = r.pref.bass; startStage("treble") }) { Text("고음만 다시", color = C.Accent) }
+                    TextButton({
+                        val avg = if (r.target.isMoa) Targets.MOA_FAMILY[0] else null
+                        val n = if (avg != null) r.copy(target = r.target.copy(name = avg.first, preset = avg.second), pref = avg.second, groupResult = null)
+                            else r.copy(pref = r.target.defaultPref(), groupResult = null)
+                        AppState.upsert(n.applyTo(p)); result = null
+                    }) { Text("기본값으로", color = C.Text2) }
                 }
-                TextButton({
-                    val base = r.target.defaultPref()
-                    val avg = if (r.target.isMoa) Targets.MOA_FAMILY[0] else null
-                    val n = if (avg != null) r.copy(target = r.target.copy(name = avg.first, preset = avg.second), pref = avg.second, groupResult = null)
-                        else r.copy(pref = base, groupResult = null)
-                    AppState.upsert(n.applyTo(p)); result = null
-                }) { Text("기본값으로 (취향만 초기화)", color = C.Text2) }
             }
             else -> Card {
                 val key = stage!!

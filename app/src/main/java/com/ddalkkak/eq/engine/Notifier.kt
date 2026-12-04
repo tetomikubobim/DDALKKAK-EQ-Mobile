@@ -22,6 +22,7 @@ object Notifier {
     const val ACTION_STOP = "com.ddalkkak.eq.STOP"
     const val ACTION_START = "com.ddalkkak.eq.START"
     const val ACTION_SPATIAL = "com.ddalkkak.eq.SPATIAL"
+    /** 자동으로 쉬는 중 → 그래도 지금 프로필 쓰기 */
 
     private fun channel(ctx: Context): String {
         val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -31,15 +32,17 @@ object Notifier {
     }
 
     /** spatial: 크로스피드 버튼 (null = 없음, true = 지금 켜짐 → '크로스피드 끄기') */
-    fun build(ctx: Context, on: Boolean, profile: String, spatial: Boolean? = null): Notification {
+    /** paused: 켜져 있지만 출력 기기에 맞는 프로필이 없어서 쉬는 중 (자동 전환) → 쉬는 그림 + '이 프로필 쓰기' */
+    fun build(ctx: Context, on: Boolean, profile: String, spatial: Boolean? = null, paused: Boolean = false): Notification {
         val ch = channel(ctx)
         val open = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val act = PendingIntent.getService(ctx, if (on) 1 else 2,
             Intent(ctx, EqService::class.java).setAction(if (on) ACTION_STOP else ACTION_START), PendingIntent.FLAG_IMMUTABLE)
-        val title = if (on) "딸깍 EQ가 켜져 있어요!" else "딸깍 EQ가 쉬는 중이에요"
-        val text = if (on) profile else "쿨쿨… 켜려면 '켜기'"
+        val title = if (paused) "딸깍 EQ가 잠깐 쉬는 중이에요" else if (on) "딸깍 EQ가 켜져 있어요!" else "딸깍 EQ가 쉬는 중이에요"
+        val text = if (paused) "${AppState.output.value?.name ?: "이 기기"}용 프로필 없음"
+            else if (on) profile else "쿨쿨… 켜려면 '켜기'"
         val rv = RemoteViews(ctx.packageName, R.layout.notif_eq).apply {
-            setImageViewResource(R.id.img, if (on) R.drawable.eq_on else R.drawable.eq_off)
+            setImageViewResource(R.id.img, if (on && !paused) R.drawable.eq_on else R.drawable.eq_off)
             setTextViewText(R.id.title, title)
             setTextViewText(R.id.text, text)
         }
@@ -54,7 +57,7 @@ object Notifier {
             .setOngoing(on)
             .setShowWhen(false)
             .addAction(Notification.Action.Builder(null, if (on) "끄기" else "켜기", act).build())
-        if (on && spatial != null) {
+        if (on && !paused && spatial != null) {
             val sp = PendingIntent.getService(ctx, 3, Intent(ctx, EqService::class.java).setAction(ACTION_SPATIAL), PendingIntent.FLAG_IMMUTABLE)
             b.addAction(Notification.Action.Builder(null, if (spatial) "크로스피드 끄기" else "크로스피드 켜기", sp).build())
         }

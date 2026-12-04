@@ -140,10 +140,15 @@ class EqService : Service() {
             combine(AppState.excludedApps, AppState.processing) { _, _ -> Unit }.collect { reconcile() }
         }
         scope.launch {
+            // 자동으로 쉬면 컨볼루션(재생 캡처)도 멈춤 (원래 소리 그대로)
+            AppState.autoPaused.collect { if (it && conv != null) stopConv() }
+        }
+        scope.launch {
             // 취향 고르기 중이면 후보(preview)를 지금 프로필 대신. 개인화 테스트 중(testing)이면 끔 (테스트 소리에 EQ 를 직접 걸어서)
             combine(AppState.current(), AppState.enabled, AppState.testing, AppState.compare, AppState.bypass) { prof, on, test, cmp, byp ->
-                arrayOf(prof, on && !test, cmp, byp)
-            }.combine(AppState.limiter) { a, lim -> a to lim }.combine(AppState.dpFrameMs) { (a, lim), frame ->
+                arrayOf<Any?>(prof, on && !test, cmp, byp)
+            }.combine(AppState.autoPaused) { a, paused -> if (paused) arrayOf<Any?>(a[0], false, a[2], a[3]) else a }   /* 출력 기기에 맞는 프로필 없음 → 쉼 */
+            .combine(AppState.limiter) { a, lim -> a to lim }.combine(AppState.dpFrameMs) { (a, lim), frame ->
                 Triple(a, lim, frame)
             }.map { (a, lim, frame) ->
                 val prof = a[0] as com.ddalkkak.eq.model.Profile?
@@ -202,8 +207,10 @@ class EqService : Service() {
             combine(AppState.profiles, AppState.activeId, AppState.processing, AppState.hideIcon) { ps, id, proc, _ ->
                 if (!proc) "다른 EQ 앱에 양보 중 (오디오 처리 꺼짐)" else ps.firstOrNull { it.id == id }?.name ?: "프로필 없음"
             }.combine(AppState.convRunning) { t, on -> if (on) "컨볼루션 · $t" else t }
-                .combine(spatialState()) { t, sp -> t to sp }.distinctUntilChanged()
-                .collect { (t, sp) -> updateNotification(t, sp) }
+                .combine(spatialState()) { t, sp -> t to sp }
+                .combine(AppState.autoPaused) { (t, sp), paused -> Triple(t, sp, paused) }
+                .combine(AppState.output) { a, _ -> a }.distinctUntilChanged()      // 쉬는 중 문구에 출력 기기 이름
+                .collect { (t, sp, paused) -> updateNotification(t, sp, paused) }
         }
     }
 
@@ -265,7 +272,7 @@ class EqService : Service() {
 
     // ----- 알림 -----
     private fun startAsForeground() {
-        val n = Notifier.build(this, true, AppState.active?.name ?: "프로필 없음")
+        val n = Notifier.build(this, true, AppState.active?.name ?: "프로필 없음", paused = AppState.autoPaused.value)
         if (Build.VERSION.SDK_INT >= 34) startForeground(Notifier.ID_ON, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(Notifier.ID_ON, n)
     }
@@ -317,6 +324,22 @@ class EqService : Service() {
         }
     }
 
+    private suspend fun handOverPreConv() {
+        val ss = synchronized(this) {
+            preConvSessions.filter { s -> live[s]?.let { whyNot(it) == null && it !in AppState.noCaptureApps.value } == true }
+        }
+        val steps = 10
+        for (k in 1 until steps) {
+            val db = (20 * Math.log10(1.0 - k.toDouble() / steps)).toFloat()      // 크기를 직선으로 줄임
+            ss.forEach { engine.setGainOffset(it, db) }
+            kotlinx.coroutines.delay(30)
+        }
+        synchronized(this) {
+            if (conv != null) { preConvSessions.clear(); reconcile(); android.util.Log.i("EqService", "원래 소리 넘김: $ss → 음소거 ${ss.count { engine.isMuted(it) }}") }
+            else ss.forEach { engine.setGainOffset(it, 0f) }          // 그사이 컨볼루션이 끝났으면 원래 크기로
+        }
+    }
+
     /** 캡처가 3초째 비어 있는데 재생 중(started)인 음소거 앱이 있으면 → 그 앱은 캡처를 막는 앱 */
     private fun detectNoCapture() {
         if (!AudioInfo.hasDump(this)) return
@@ -336,19 +359,22 @@ class EqService : Service() {
     private fun startConv(code: Int, data: Intent) {
         android.util.Log.i("EqService", "컨볼루션 시작 요청")
         // 안드로이드 14+: 캡처 동의를 받은 뒤 '미디어 프로젝션' 종류로 포그라운드를 다시 선언해야 캡처 가능
-        val n = Notifier.build(this, true, AppState.active?.name ?: "프로필 없음")
+        val n = Notifier.build(this, true, AppState.active?.name ?: "프로필 없음", paused = AppState.autoPaused.value)
         if (Build.VERSION.SDK_INT >= 34) startForeground(Notifier.ID_ON, n,
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         else if (Build.VERSION.SDK_INT >= 29) startForeground(Notifier.ID_ON, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-        stopConv()
+        stopConv(restarting = true)        // 새로 여는 중 → 크로스피드는 그대로
         try {
             val mpm = getSystemService(android.media.projection.MediaProjectionManager::class.java)
             val proj = mpm.getMediaProjection(code, data) ?: throw IllegalStateException("캡처 권한을 받지 못했어요")
             proj.registerCallback(object : android.media.projection.MediaProjection.Callback() {
-                override fun onStop() { scope.launch { stopConv(); AppState.logSession("(컨볼루션)", 0, "닫힘", "캡처가 끝나서 일반 EQ 로 돌아감") } }
+                override fun onStop() { scope.launch { if (projection !== proj) return@launch; stopConv(); AppState.logSession("(컨볼루션)", 0, "닫힘", "캡처가 끝나서 일반 EQ 로 돌아감") } }
             }, android.os.Handler(mainLooper))
             projection = proj
             val c = ConvEngine(this, proj)
+            // 이미 재생 중이던 소리도 캡처됨 → 캡처 소리가 들어오기 시작하면 원래 소리를 0.3초 동안 줄이고 음소거
+            // (그동안 컨볼루션 쪽은 같은 시간 동안 커짐: 두 소리가 겹쳐 커지거나 끊기는 틈 없이)
+            c.onFirstSignal = { scope.launch { handOverPreConv() } }
             AppState.active?.let {
                 c.setIr(convIr(it, AppState.compare.value, AppState.bypass.value))
             }
@@ -367,11 +393,13 @@ class EqService : Service() {
     }
 
     @Synchronized
-    private fun stopConv() {
+    private fun stopConv(restarting: Boolean = false) {
         val was = conv != null
         conv?.stop(); conv = null
         projection?.let { runCatching { it.stop() } }; projection = null
         AppState.convRunning.value = false
+        if (!restarting) AppState.setSpatialOn(false)   // 캡처가 끊기면 크로스피드도 끔 (켜진 채 안 걸리는 상태가 없게)
+        AppState.spatialBypass.value = false
         // 음소거해 둔 원래 소리를 바로 EQ 로 (효과는 그대로 두고 값만 바꿔서 큰 소리가 새지 않게)
         if (was) reconcile()
     }
@@ -379,8 +407,8 @@ class EqService : Service() {
     /** 알림의 크로스피드 버튼: null = 안 보임 (컨볼루션 아님), true/false = 지금 켜짐/꺼짐 */
     private fun spatialState() = combine(AppState.spatialOn, AppState.convRunning) { sp, on -> if (on) sp else null }
 
-    private fun updateNotification(text: String, spatial: Boolean?) {
-        getSystemService(NotificationManager::class.java).notify(Notifier.ID_ON, Notifier.build(this, true, text, spatial))
+    private fun updateNotification(text: String, spatial: Boolean?, paused: Boolean = false) {
+        getSystemService(NotificationManager::class.java).notify(Notifier.ID_ON, Notifier.build(this, true, text, spatial, paused))
     }
 
     companion object {

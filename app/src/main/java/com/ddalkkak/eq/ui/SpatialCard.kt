@@ -9,7 +9,6 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -29,7 +28,7 @@ import kotlin.math.roundToInt
 /**
  * HRTF 크로스피드 · 리버브 (앱에 내장, 측정과 무관 → 프로필과 따로 켜고 조절하는 앱 설정).
  * 좌우를 섞어야 해서 컨볼루션(재생 캡처) 모드에서만 걸림 → 켤 때 컨볼루션이 아니면 안내하고 바꿔서 시작.
- * 크로스피드 잠깐 끄고 비교(음량 그대로)도 여기서.
+ * 캡처가 끝나면(서비스가 멈추거나 사용자가 닫음) 크로스피드도 꺼짐.
  */
 @Composable
 fun SpatialCard() {
@@ -38,10 +37,10 @@ fun SpatialCard() {
     val reverbOn by AppState.reverbOn.collectAsState()
     val convOn by AppState.convRunning.collectAsState()
     val mode by AppState.attachMode.collectAsState()
-    val spBypass by AppState.spatialBypass.collectAsState()
     var ask by remember { mutableStateOf(false) }
     var convMsg by remember { mutableStateOf("") }
-    val startConv = rememberConvStarter { convMsg = it }
+    // 캡처를 못 열면(동의 안 함 등) 크로스피드도 끔
+    val startConv = rememberConvStarter { convMsg = it; AppState.setSpatialOn(false) }
 
     fun setOn(on: Boolean) {
         if (on && !convOn) { ask = true; return }
@@ -51,7 +50,7 @@ fun SpatialCard() {
     Card {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("크로스피드", fontSize = 16.sp)
+                Text("HRTF 크로스피드", fontSize = 16.sp)
                 Hint("앞 ±${"%.0f".format(SpatialFx.angle)}° 스피커로 듣는 느낌 · 음색은 그대로")
             }
             Switch(spatialOn, { setOn(it) }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
@@ -64,18 +63,7 @@ fun SpatialCard() {
                 colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
         }
         if (spatialOn && reverbOn) AmountSlider()
-        if (spatialOn && convOn) {
-            VSpace(10)
-            Segmented(listOf("on" to "크로스피드", "off" to "끄고 비교"), if (spBypass) "off" else "on",
-                { AppState.spatialBypass.value = it == "off" })
-            VSpace(4)
-            Hint("음량은 그대로 맞춰 둔 채 크로스피드만 빼서 들어요")
-        }
         VSpace(6)
-        if (spatialOn && !convOn) {
-            Hint("⚠ 지금은 컨볼루션이 꺼져 있어서 안 걸려요.", C.Orange)
-            TextButton({ ask = true }) { Text("컨볼루션 시작", color = C.Accent) }
-        }
         More {
             Hint("5128 머리 측정 HRTF 로 만든 크로스피드예요. 헤드폰 측정·EQ 와 상관없는 고정 필터라 어떤 프로필에서든 똑같이 걸려요. " +
                 "켜도 가운데 소리의 음색·크기는 그대로예요. 리버브는 작은 방의 짧은 울림이에요 (켜도 음색은 그대로 맞춤). " +
@@ -90,7 +78,7 @@ fun SpatialCard() {
             title = { Text("컨볼루션 모드로 바꿀까요?") },
             text = {
                 Text(listOf(
-                    "크로스피드는 좌우 소리를 섞어야 해서 컨볼루션(재생 소리 캡처) 모드에서만 걸려요.",
+                    "크로스피드는 좌우 소리를 섞어야 해서 컨볼루션(재생 소리 캡처) 모드에서만 걸려요. 안드로이드의 일반 EQ(앱 세션 · 전역)는 채널마다 따로만 처리해서 좌우를 섞을 수 없어요.",
                     "",
                     "· 시작할 때마다 '화면·소리 캡처' 동의가 필요해요 (녹음 권한은 처음 한 번 — 마이크는 안 써요)",
                     "· 소리가 약 0.1초 늦게 나와요 (영상은 살짝 어긋날 수 있어요)",

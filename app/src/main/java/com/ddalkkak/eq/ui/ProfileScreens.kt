@@ -29,7 +29,6 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -56,6 +55,7 @@ import kotlinx.coroutines.withContext
 fun ProfilesScreen(modifier: Modifier, onOpen: (String) -> Unit, onOpenLink: () -> Unit, onSquig: () -> Unit = {}) {
     val profiles by AppState.profiles.collectAsState()
     val activeId by AppState.activeId.collectAsState()
+    val paused by AppState.autoPaused.collectAsState()
     val deviceMap by AppState.deviceMap.collectAsState()
     val ctx = LocalContext.current
     var naming by remember { mutableStateOf(false) }
@@ -78,32 +78,37 @@ fun ProfilesScreen(modifier: Modifier, onOpen: (String) -> Unit, onOpenLink: () 
     }
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         LargeTitle("프로필")
-        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button({ naming = true }, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text("+ 새 프리셋") }
-            OutlinedButton({ picker.launch(arrayOf("text/*", "audio/*", "application/octet-stream")) }) { Text("파일에서 가져오기", color = C.Accent) }
-        }
-        Hint("PEQ: EqualizerAPO · AutoEQ 의 ParametricEQ.txt  ·  FIR: IR wav", modifier = Modifier.padding(start = 20.dp, top = 4.dp))
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-            Button(onSquig, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text("+ 측정으로 새 프로필 (Squiglink)") }
-        }
-        Hint("측정을 찾아 폰에서 바로 AutoEQ → 개인화 · 취향까지 (PC 없이)", modifier = Modifier.padding(start = 20.dp))
-        if (profiles.isEmpty()) {
-            Card {
-                Hint("프로필이 없어요.")
-                VSpace()
-                OutlinedButton(onOpenLink) { Text("PC 에서 받기", color = C.Accent) }
-            }
-        }
+        if (profiles.isEmpty()) Card { Hint("아직 프로필이 없어요. 아래에서 만들거나 받아 오세요.") }
         for (p in profiles) {
+            val on = p.id == activeId
             Card(onClick = { onOpen(p.id) }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(p.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    if (p.id == activeId) Badge("사용 중")
+                    if (on) { if (paused) Badge("쉬는 중", C.Text2) else Badge("사용 중") }
                 }
+                VSpace(2)
                 Hint(profileSubtitle(p) + " · 필터 ${p.filters.size}개" + (if (p.channels() != null) " · 좌우" else ""))
+                p.recipe?.let { r ->
+                    val e = r.ear.gains.count { kotlin.math.abs(it.value) >= 0.05 }
+                    if (e > 0 || r.groupResult != null) Hint(listOfNotNull(if (e > 0) "개인화 ${e}단계" else null,
+                        r.groupResult?.let { "취향 맞춤" }).joinToString(" · "), C.Accent)
+                }
                 val devs = deviceMap.filterValues { it == p.id }.keys
                 if (devs.isNotEmpty()) Hint("자동 전환: " + devs.joinToString { AppState.deviceLabel(it) })
             }
+        }
+
+        SectionLabel("새 프로필")
+        Card {
+            ActionRow("측정으로 만들기", "Squiglink 검색 · 측정 txt → 폰에서 AutoEQ, 개인화 · 취향까지", C.Accent, onSquig)
+            Divider()
+            ActionRow("PC 에서 받기", "PC 프로그램 내보내기 탭의 '폰으로 주고받기'", onClick = onOpenLink)
+            Divider()
+            ActionRow("파일에서 가져오기", "EqualizerAPO · AutoEQ ParametricEQ.txt, FIR IR wav") {
+                picker.launch(arrayOf("text/*", "audio/*", "application/octet-stream"))
+            }
+            Divider()
+            ActionRow("빈 프리셋", "필터를 직접 넣기") { naming = true }
         }
         VSpace(24)
     }
@@ -122,7 +127,8 @@ fun ProfilesScreen(modifier: Modifier, onOpen: (String) -> Unit, onOpenLink: () 
 fun profileSubtitle(p: com.ddalkkak.eq.model.Profile): String =
     (if (p.recipe != null) listOf(com.ddalkkak.eq.tune.Targets.KIND_LABELS[p.recipe.kind] ?: p.recipe.kind, p.recipe.target.name)
         .joinToString(" · ") + if (p.fromPc) " · PC" else " · 폰 보정"
-    else if (p.fromPc) listOf(p.kind, p.targetLabel.ifBlank { "타겟 없음" }).filter { it.isNotBlank() }.joinToString(" · ") + " · PC"
+    else if (p.fromPc) listOf(com.ddalkkak.eq.tune.Targets.KIND_LABELS[p.kind] ?: p.kind,
+        p.targetLabel.removePrefix("타겟:").trim().ifBlank { "타겟 없음" }).filter { it.isNotBlank() }.joinToString(" · ") + " · PC"
     else "폰 프리셋") + if (p.firOnly) " · FIR" else if (p.hasFir) " · PEQ+FIR" else ""
 
 private fun displayName(ctx: android.content.Context, uri: android.net.Uri): String {
@@ -197,6 +203,7 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
                   onTune: () -> Unit = {}, onCalib: () -> Unit = {}, onPref: () -> Unit = {}) {
     val profiles by AppState.profiles.collectAsState()
     val activeId by AppState.activeId.collectAsState()
+    val paused by AppState.autoPaused.collectAsState()
     val output by AppState.output.collectAsState()
     val deviceMap by AppState.deviceMap.collectAsState()
     val p = profiles.firstOrNull { it.id == id } ?: run {
@@ -208,21 +215,21 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
     val list = when (chTab) { "L" -> p.filtersL; "R" -> p.filtersR; else -> p.filters }
     fun withList(l: List<Filter>) = when (chTab) { "L" -> p.copy(filtersL = l); "R" -> p.copy(filtersR = l); else -> p.copy(filters = l) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var linkClash by remember { mutableStateOf<Pair<String, String>?>(null) }   // (기기 이름, 이미 연결된 프로필 이름)
     var renaming by remember { mutableStateOf(false) }
     var copying by remember { mutableStateOf(false) }
     val autoSwitch by AppState.autoSwitch.collectAsState()
-    val curves = remember(p) { profileCurves(p) }
+    val curves = remember(p, C.dark) { profileCurves(p) }
 
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         BackTitle(p.name, onBack)
-        Hint(profileSubtitle(p), modifier = Modifier.padding(start = 20.dp))
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            if (p.id != activeId) {
-                Button({ AppState.setActive(p.id) }, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text("이 프로필 사용") }
-            } else Badge("사용 중")
-            OutlinedButton({ renaming = true }) { Text("이름", color = C.Accent) }
-            OutlinedButton({ copying = true }) { Text("복제", color = C.Accent) }
+        Row(Modifier.padding(start = 20.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Hint(profileSubtitle(p), modifier = Modifier.weight(1f, fill = false))
+            if (p.id == activeId) { Spacer(Modifier.width(8.dp)); if (paused) Badge("쉬는 중", C.Text2) else Badge("사용 중") }
+        }
+        if (p.id != activeId) {
+            Button({ AppState.setActive(p.id) }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text("이 프로필 사용", fontSize = 16.sp) }
         }
         // 내보내기: EqualizerAPO txt (PC·다른 EQ 앱에서 읽힘)
         val pctx = LocalContext.current
@@ -233,7 +240,7 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
                 "저장했어요"
             }.getOrElse { "저장하지 못했어요: ${it.message}" }
         }
-        // PC 로 보내기 (PC 의 '폰으로 보내기' 창이 열려 있어야 함). 같은 이름이 있으면 덮어쓰기 / 새 이름을 물어봄
+        // PC 로 보내기 (PC 의 '폰으로 주고받기' 창이 열려 있어야 함). 같은 이름이 있으면 덮어쓰기 / 새 이름을 물어봄
         val scope = androidx.compose.runtime.rememberCoroutineScope()
         var uploading by remember { mutableStateOf(false) }
         var uploadMsg by remember { mutableStateOf<Pair<String, androidx.compose.ui.graphics.Color>?>(null) }
@@ -250,7 +257,7 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
                         is com.ddalkkak.eq.link.LinkClient.Upload.Done -> {
                             AppState.setPairing(r.pairing)
                             uploadMsg = "✔ PC 에 '${r.name}'" + (if (r.overwritten) " 덮어썼어요" else " 저장했어요") +
-                                " (PC: 폰으로 보내기 → 받은 프리셋 폴더)" to C.Green
+                                " (PC 프로필 목록에 있어요)" to C.Text
                         }
                         is com.ddalkkak.eq.link.LinkClient.Upload.Exists -> { AppState.setPairing(r.pairing); existsName = name }
                     }
@@ -276,49 +283,75 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
         newName?.let { n ->
             NameDialog("PC 에 새 이름으로", n, onDismiss = { newName = null }) { newName = null; send(it, false) }
         }
-        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton({ saver.launch(com.ddalkkak.eq.model.ApoExport.fileName(p)) }) { Text("txt 저장", color = C.Accent) }
-            OutlinedButton({
-                val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
-                    .putExtra(android.content.Intent.EXTRA_SUBJECT, com.ddalkkak.eq.model.ApoExport.fileName(p))
-                    .putExtra(android.content.Intent.EXTRA_TEXT, com.ddalkkak.eq.model.ApoExport.text(p))
-                pctx.startActivity(android.content.Intent.createChooser(send, "프리셋 공유"))
-            }) { Text("공유", color = C.Accent) }
-            OutlinedButton({ send(p.name, false) }, enabled = !uploading) { Text("PC로", color = C.Accent) }
-        }
-        exportMsg?.let { Hint(it, modifier = Modifier.padding(start = 20.dp)) }
-        if (uploading || uploadMsg != null) {
-            Hint(if (uploading) "PC 로 보내는 중…" else uploadMsg!!.first, if (uploading) C.Text2 else uploadMsg!!.second,
-                Modifier.padding(start = 20.dp))
-        }
-
-        SectionLabel("보정 (폰에서)")
+        SectionLabel("보정")
         Card {
+            val bch = p.balanceChannels()
+            ActionRow("좌우 밸런스" + if (p.balanceEdited) " · 폰에서 고침" else if (p.balance.isNotEmpty()) " · PC 값" else "",
+                if (bch == null) "맞춘 값 없음 — 좌우 소리 크기를 대역별로 맞춰요" else
+                Balance.BANDS.filter { it.first in p.balance }.joinToString("  ") { (k, _) ->
+                    val v = p.balance.getValue(k); "$k " + (if (v > 0) "R" else if (v < 0) "L" else "") + "%.1f".format(kotlin.math.abs(v))
+                }, onClick = onBalance)
+            Divider()
             val rc = p.recipe
             if (rc != null) {
-                Hint(rc.targetLabel)
                 val e = rc.ear.gains.filterValues { kotlin.math.abs(it) >= 0.05 }
-                Hint("개인화: " + (if (e.isEmpty()) "없음" else e.entries.joinToString(" · ") { "${it.key} %+.1f".format(z1(it.value)) }))
-                VSpace(6)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onCalib, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text("개인화") }
-                    Button(onPref, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text("취향") }
-                    OutlinedButton(onTune) { Text("타겟", color = C.Accent, maxLines = 1) }
-                }
-                if (!rc.matches(p.filters)) Hint("⚠ 필터를 직접 고친 상태예요. 개인화·취향·AutoEQ 를 다시 하면 고친 값은 덮어써져요.", C.Orange)
+                val pr = rc.prefRel()
+                ActionRow("개인화 (내 귀)", if (e.isEmpty()) "아직 안 함 — 고역을 내 귀에 맞춰요"
+                    else e.entries.joinToString(" · ") { "${it.key} %+.1f".format(z1(it.value)) }, onClick = onCalib)
+                Divider()
+                ActionRow("취향 (저음 · 고음)", "타겟 대비 저음 %+.1f · 고음 %+.1f dB".format(z1(pr.bass), z1(pr.treble)), onClick = onPref)
+                Divider()
+                ActionRow("타겟 · AutoEQ", rc.targetLabel, onClick = onTune)
+                if (!rc.matches(p.filters)) { VSpace(4); Hint("⚠ 필터를 직접 고친 상태예요. 위에서 다시 맞추면 고친 값은 덮어써져요.", C.Orange) }
             } else if (p.fromPc) {
                 Hint("이 프로필은 필터만 받았어요. PC 프로그램 v1.3.1 이상에서 다시 보내면 측정·타겟까지 같이 와서 폰에서 개인화·취향을 다시 맞출 수 있어요.")
             } else {
-                Hint("측정이 없는 프리셋이에요. 프로필 목록의 '측정으로 새 프로필'로 만들면 폰에서 AutoEQ · 개인화 · 취향을 맞출 수 있어요.")
+                Hint("측정이 없는 프리셋이에요. 프로필 목록의 '측정으로 만들기'로 만들면 폰에서 AutoEQ · 개인화 · 취향을 맞출 수 있어요.")
             }
         }
 
-        SectionLabel("그래프")
+        SectionLabel("그래프 · PEQ 필터")
         Card {
             FrGraph(curves)
             Legend(curves)
             if (p.measurement == null) Hint("측정치가 없는 프로필이라 EQ 곡선만 보여요.")
+            VSpace(10)
+            Divider()
+            VSpace(10)
+            if (p.firOnly) Hint("FIR 만 쓰는 중이라 PEQ 필터는 적용되지 않아요 (아래 FIR 에서 'PEQ 에 더해서'로 바꾸면 같이 걸려요)", C.Orange)
+            Segmented(listOf("all" to "공통", "L" to "왼쪽 L" + if (p.filtersL.isNotEmpty()) " (${p.filtersL.size})" else "",
+                "R" to "오른쪽 R" + if (p.filtersR.isNotEmpty()) " (${p.filtersR.size})" else ""), chTab, { chTab = it })
+            VSpace(6)
+            if (chTab != "all") {
+                Hint("이 채널에만 더해져요 (공통 필터 · 좌우 밸런스 위에)")
+                val g = if (chTab == "L") p.gainL else p.gainR
+                NumberField("${chTab} 채널 게인 (dB)", g, -12.0..6.0) { v ->
+                    AppState.upsert(if (chTab == "L") p.copy(gainL = v) else p.copy(gainR = v))
+                }
+            }
+            if (chTab == "all" && p.filtersEdited) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Badge("폰에서 고침", C.Orange)
+                    Spacer(Modifier.weight(1f))
+                    TextButton({ AppState.upsert((p.recipePc?.applyTo(p) ?: p).copy(filters = p.filtersFromPc)) }) { Text("PC 값으로", color = C.Accent) }
+                }
+            }
+            list.forEachIndexed { i, f ->
+                if (i > 0) HorizontalDivider(color = C.Line)
+                Row(Modifier.fillMaxWidth().clickable { editing = i }.padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(f.type.name, fontSize = 13.sp, color = C.Text2, modifier = Modifier.width(36.dp))
+                    Text("${fmtHz(f.fc)}Hz", fontSize = 15.sp, modifier = Modifier.width(76.dp))
+                    Text("${fmtDb(f.gain)} dB", fontSize = 15.sp, modifier = Modifier.width(76.dp),
+                        color = if (f.gain > 0) C.Accent else C.Text)
+                    Text("Q ${"%.2f".format(f.q)}", fontSize = 14.sp, color = C.Text2, modifier = Modifier.weight(1f))
+                    Switch(f.enabled, { on -> AppState.upsert(withList(list.toMutableList().also { it[i] = f.copy(enabled = on) })) },
+                        colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
+                }
+            }
+            if (list.isEmpty()) Hint("필터가 없어요")
+            VSpace()
+            OutlinedButton({ editing = -1 }) { Text("+ 필터 추가", color = C.Accent) }
         }
 
         SectionLabel("프리앰프")
@@ -345,59 +378,8 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
             if (p.clipOverDb > 0.05) Hint("⚠ 최대 ${"%.1f".format(p.clipOverDb)} dB 클리핑될 수 있어요. 프리앰프를 낮추거나 자동을 켜 주세요.", C.Red)
         }
 
-        SectionLabel("PEQ 필터")
-        Card {
-            if (p.firOnly) Hint("FIR 만 쓰는 중이라 PEQ 필터는 적용되지 않아요 (아래 FIR 에서 'PEQ 에 더해서'로 바꾸면 같이 걸려요)", C.Orange)
-            Segmented(listOf("all" to "공통", "L" to "왼쪽 L" + if (p.filtersL.isNotEmpty()) " (${p.filtersL.size})" else "",
-                "R" to "오른쪽 R" + if (p.filtersR.isNotEmpty()) " (${p.filtersR.size})" else ""), chTab, { chTab = it })
-            VSpace(6)
-            if (chTab != "all") {
-                Hint("이 채널에만 더해져요 (공통 필터 · 좌우 밸런스 위에)")
-                val g = if (chTab == "L") p.gainL else p.gainR
-                NumberField("${chTab} 채널 게인 (dB)", g, -12.0..6.0) { v ->
-                    AppState.upsert(if (chTab == "L") p.copy(gainL = v) else p.copy(gainR = v))
-                }
-            }
-            if (chTab == "all" && p.filtersEdited) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Badge("폰에서 고침", C.Orange)
-                    Spacer(Modifier.weight(1f))
-                    TextButton({ AppState.upsert(p.copy(filters = p.filtersFromPc)) }) { Text("PC 값으로", color = C.Accent) }
-                }
-            }
-            list.forEachIndexed { i, f ->
-                if (i > 0) HorizontalDivider(color = C.Line)
-                Row(Modifier.fillMaxWidth().clickable { editing = i }.padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text(f.type.name, fontSize = 13.sp, color = C.Text2, modifier = Modifier.width(36.dp))
-                    Text("${fmtHz(f.fc)}Hz", fontSize = 15.sp, modifier = Modifier.width(76.dp))
-                    Text("${fmtDb(f.gain)} dB", fontSize = 15.sp, modifier = Modifier.width(76.dp),
-                        color = if (f.gain > 0) C.Accent else C.Text)
-                    Text("Q ${"%.2f".format(f.q)}", fontSize = 14.sp, color = C.Text2, modifier = Modifier.weight(1f))
-                    Switch(f.enabled, { on -> AppState.upsert(withList(list.toMutableList().also { it[i] = f.copy(enabled = on) })) },
-                        colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
-                }
-            }
-            if (list.isEmpty()) Hint("필터가 없어요")
-            VSpace()
-            OutlinedButton({ editing = -1 }) { Text("+ 필터 추가", color = C.Accent) }
-        }
-
         SectionLabel("FIR 필터")
         FirCard(p)
-
-        SectionLabel("좌우 밸런스")
-        Card(onClick = onBalance) {
-            val ch = p.balanceChannels()
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("좌우 밸런스 맞추기", fontSize = 16.sp, modifier = Modifier.weight(1f))
-                if (p.balanceEdited) Badge("폰에서 고침", C.Orange) else if (p.balance.isNotEmpty()) Badge("PC 값", C.Text2)
-            }
-            Hint(if (ch == null) "맞춘 값 없음" else
-                Balance.BANDS.filter { it.first in p.balance }.joinToString("  ") { (k, _) ->
-                    val v = p.balance.getValue(k); "$k " + (if (v > 0) "R" else if (v < 0) "L" else "") + "%.1f".format(kotlin.math.abs(v))
-                })
-        }
 
         SectionLabel("출력 기기 자동 전환")
         Card {
@@ -411,12 +393,39 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
             }
             val o = output
             if (o != null && o.key !in linked) {
-                OutlinedButton({ AppState.linkCurrentDevice(p.id) }) { Text("지금 출력(${o.name})에 연결", color = C.Accent) }
+                OutlinedButton({
+                    val other = deviceMap[o.key]?.let { oid -> profiles.firstOrNull { it.id == oid && it.id != p.id } }
+                    if (other != null) linkClash = o.name to other.name else AppState.linkCurrentDevice(p.id)
+                }) { Text("지금 출력(${o.name})에 연결", color = C.Accent) }
             }
         }
 
         VSpace(16)
-        TextButton({ confirmDelete = true }, Modifier.padding(horizontal = 16.dp)) { Text("프로필 삭제", color = C.Red) }
+        SectionLabel("관리")
+        Card {
+            ActionRow("이름 바꾸기") { renaming = true }
+            Divider()
+            ActionRow("복제", "이 프로필을 복사해서 따로 고치기") { copying = true }
+            Divider()
+            ActionRow("txt 로 저장", "EqualizerAPO 형식 (PC · 다른 EQ 앱)") { saver.launch(com.ddalkkak.eq.model.ApoExport.fileName(p)) }
+            Divider()
+            ActionRow("공유") {
+                val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(android.content.Intent.EXTRA_SUBJECT, com.ddalkkak.eq.model.ApoExport.fileName(p))
+                    .putExtra(android.content.Intent.EXTRA_TEXT, com.ddalkkak.eq.model.ApoExport.text(p))
+                pctx.startActivity(android.content.Intent.createChooser(send, "프리셋 공유"))
+            }
+            Divider()
+            ActionRow("PC 로 보내기", "PC 의 '폰으로 주고받기' 창이 열려 있어야 해요") { if (!uploading) send(p.name, false) }
+        exportMsg?.let { Hint(it, modifier = Modifier) }
+        if (uploading || uploadMsg != null) {
+            Hint(if (uploading) "PC 로 보내는 중…" else uploadMsg!!.first, if (uploading) C.Text2 else uploadMsg!!.second,
+                Modifier)
+        }
+
+            Divider()
+            ActionRow("프로필 삭제", color = C.Red) { confirmDelete = true }
+        }
         VSpace(24)
     }
 
@@ -440,6 +449,13 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
     }
     if (copying) {
         NameDialog("복제", p.name + " 복사본", onDismiss = { copying = false }) { copying = false; AppState.duplicate(p, it) }
+    }
+    linkClash?.let { (dev, other) ->
+        AlertDialog(onDismissRequest = { linkClash = null },
+            title = { Text("이미 연결된 기기예요") },
+            text = { Text("'$dev' 에는 '$other' 프로필이 연결돼 있어요. 그래도 '${p.name}' 을(를) 연결할까요? '$other' 의 연결은 풀려요.") },
+            confirmButton = { TextButton({ linkClash = null; AppState.linkCurrentDevice(p.id) }) { Text("그래도 연결", color = C.Accent) } },
+            dismissButton = { TextButton({ linkClash = null }) { Text("취소") } })
     }
     if (confirmDelete) {
         AlertDialog(onDismissRequest = { confirmDelete = false },
@@ -568,7 +584,7 @@ private fun FirCard(p: com.ddalkkak.eq.model.Profile) {
                 TextButton({ confirmRemove = true }) { Text("FIR 지우기", color = C.Red) }
             }
         }
-        msg?.let { Hint(it, if (it.startsWith("⚠")) C.Red else C.Green) }
+        msg?.let { Hint(it, if (it.startsWith("⚠")) C.Red else C.Text) }
     }
     if (confirmRemove) {
         AlertDialog(onDismissRequest = { confirmRemove = false }, title = { Text("FIR 지우기") },

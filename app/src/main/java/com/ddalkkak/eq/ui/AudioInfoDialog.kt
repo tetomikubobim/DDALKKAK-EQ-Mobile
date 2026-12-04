@@ -6,7 +6,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
@@ -78,7 +77,7 @@ fun AudioInfoDialog(attached: Set<Int>, onDismiss: () -> Unit) {
                             t.session in attached -> if (AppState.convRunning.value) "적용 중 (컨볼루션)" else "적용 중"
                             else -> "안 걸림"
                         }
-                        KeyValue("딸깍 EQ", eq, if (eq.startsWith("적용")) C.Green else C.Text2)
+                        KeyValue("딸깍 EQ", eq, if (eq.startsWith("적용")) C.Text else C.Text2)
                         VSpace(4)
                     }
                 }

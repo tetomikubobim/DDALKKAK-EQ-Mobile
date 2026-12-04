@@ -20,8 +20,8 @@ android {
         applicationId = "com.ddalkkak.eq"
         minSdk = 29          // DynamicsProcessing(28) · 재생 캡처(29, 컨볼루션 모드)
         targetSdk = 35
-        versionCode = 10000      // 주.부.수 → 주*10000 + 부*100 + 수 (올리기만 하면 됨)
-        versionName = "1.0.0"
+        versionCode = 10100      // 주.부.수 → 주*10000 + 부*100 + 수 (올리기만 하면 됨)
+        versionName = "1.1.0"
     }
     signingConfigs {
         if (ksFile.exists()) create("release") {

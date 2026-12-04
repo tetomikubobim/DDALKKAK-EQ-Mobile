@@ -13,7 +13,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -52,7 +51,7 @@ fun LinkScreen(modifier: Modifier, onBack: () -> Unit) {
 
     fun finish(r: LinkClient.Received) {
         val p = AppState.importReceived(r)
-        say("✔ '${p.name}' 받았어요 (필터 ${p.filters.size}개" + (if (p.channels() != null) " · 좌우" else "") + ")", C.Green)
+        say("✔ '${p.name}' 받았어요 (필터 ${p.filters.size}개" + (if (p.channels() != null) " · 좌우" else "") + ")", C.Text)
     }
 
     fun fetch(p: Pairing) {
@@ -65,7 +64,7 @@ fun LinkScreen(modifier: Modifier, onBack: () -> Unit) {
                 when {
                     old != null && old.pcCreated == incoming.pcCreated && !old.filtersEdited && !old.balanceEdited -> {
                         AppState.setPairing(r.pairing)
-                        say("이미 최신이에요 ('${old.name}')", C.Green)
+                        say("이미 최신이에요 ('${old.name}')", C.Text)
                     }
                     old != null && (old.filtersEdited || old.balanceEdited) -> pending = r
                     else -> finish(r)
@@ -99,7 +98,7 @@ fun LinkScreen(modifier: Modifier, onBack: () -> Unit) {
             Card {
                 Text("PC 와 페어링", fontSize = 17.sp)
                 VSpace(4)
-                Hint("PC 프로그램 → 내보내기 탭 → '📱 폰으로 보내기'의 QR 을 찍어요 (같은 와이파이, 처음 한 번만)")
+                Hint("PC 프로그램 → 내보내기 탭 → '📱 폰으로 주고받기'의 QR 을 찍어요 (같은 와이파이, 처음 한 번만)")
                 VSpace(10)
                 Button(::scan, enabled = !busy, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text("QR 찍기") }
             }
@@ -115,7 +114,7 @@ fun LinkScreen(modifier: Modifier, onBack: () -> Unit) {
                     OutlinedButton(::scan, enabled = !busy) { Text("QR 다시 찍기", color = C.Accent) }
                 }
                 VSpace(6)
-                Hint("PC 에서 '폰으로 보내기' 창을 열어 둔 채로 눌러요. 폰에서 고친 프리셋은 프로필 화면 → 'PC로 보내기'")
+                Hint("PC 에서 '폰으로 주고받기' 창을 열어 둔 채로 눌러요. 폰에서 고친 프리셋은 프로필 화면 → 'PC로 보내기'")
             }
             TextButton({ AppState.setPairing(null); say("") }, Modifier) { Text("  페어링 해제", color = C.Red) }
         }

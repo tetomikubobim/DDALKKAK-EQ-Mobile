@@ -265,7 +265,7 @@ object Squig {
             var phones: List<Phone> = emptyList(); var err: String? = null
             try {
                 val raw = cache.get(url, ttl)
-                phones = try { parsePhoneBook(db, JSONArray(raw.toString(Charsets.UTF_8).removePrefix("﻿"))) }
+                phones = try { parsePhoneBook(db, JSONArray(raw.toString(Charsets.UTF_8).removePrefix("\uFEFF"))) }
                 catch (e: org.json.JSONException) { cache.pathFor(url).delete(); throw e }
             } catch (e: Exception) { err = e.message ?: e.javaClass.simpleName }
             synchronized(lock) {

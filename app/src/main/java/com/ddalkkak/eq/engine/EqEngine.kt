@@ -153,6 +153,15 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
 
     fun isMuted(session: Int): Boolean = session in muted
 
+    /** 지금 값에 게인만 더함 (컨볼루션으로 넘어갈 때 원래 소리를 천천히 줄이는 용도). 음소거된 세션은 그대로 */
+    @Synchronized
+    fun setGainOffset(session: Int, db: Float) {
+        if (session in muted) return
+        val dp = effects[session] ?: return
+        val p = applied[session] ?: return
+        runCatching { dp.setInputGainbyChannel(0, p.gainL + db); dp.setInputGainbyChannel(1, p.gainR + db) }
+    }
+
     @Synchronized
     fun releaseAll() {
         effects.keys.toList().forEach { detach(it) }

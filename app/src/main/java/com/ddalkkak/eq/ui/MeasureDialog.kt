@@ -5,7 +5,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
@@ -83,7 +82,7 @@ fun MeasureDialog(onDismiss: () -> Unit) {
                     KeyValue(
                         "${realMs(a.frameMs)}ms" + (if (a.frameMs == cur) " (지금)" else ""),
                         "%.1f · %.1f · %.1f dB".format(a.bass, a.mid, a.high),
-                        when { worst <= 0.5 -> C.Green; worst <= 1.5 -> C.Orange; else -> C.Red },
+                        when { worst <= 0.5 -> C.Text; worst <= 1.5 -> C.Orange; else -> C.Red },
                     )
                 }
                 Hint("0.5 dB 안쪽이면 귀로는 구분이 어려워요. 처리 단위가 길수록 정확하지만 소리가 그만큼 늦게 나와요 (영상 싱크). " +

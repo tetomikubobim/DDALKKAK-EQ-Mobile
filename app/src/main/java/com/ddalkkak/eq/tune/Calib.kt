@@ -108,6 +108,14 @@ object Calib {
     const val PASS2_START_LIM = 7.0
     val PASS2_STARTS = listOf(-3.0, -2.0, 2.0, 3.0)
     const val AUTO_KEEP_DB = 0.5
+    /** 한 바퀴 안에서 위·아래 두 계단 결과가 이만큼 넘게 다르면 '흔들림' → 그 단계만 한 번 더 (PC bandmatch SHAKY_DB) */
+    const val SHAKY_DB = 2.0
+    /** 기본 바퀴 수 (PC DEFAULT_PASSES), 흔들리거나 갈린 단계만 더 하는 건 설정 바퀴 + EXTRA_PASSES 까지 */
+    const val DEFAULT_PASSES = 1
+    const val EXTRA_PASSES = 2
+    /** 검수에서 게인 조절 단위 · 맞춘 값 ±범위 (PC REVIEW_STEP_DB · REVIEW_RANGE_DB) */
+    const val REVIEW_STEP_DB = 0.5
+    const val REVIEW_RANGE_DB = 3.0
 
     val STEPS: List<CalStep> = listOf(
         CalStep("3.5k", "이어 게인 3.5kHz", FilterType.PK, 3500.0, 1.4, -6.0, 3.0, band = 3500.0),
@@ -422,7 +430,7 @@ class PairedBandStaircase(lo: Double = -9.0, hi: Double = 9.0, start: Double = 0
     override fun undo(): Boolean {
         val i = order.removeLastOrNull() ?: return false
         if (i < 0) {
-            val open = finished.removeLast()
+            val open = finished.removeAt(finished.lastIndex)
             open.forEach { tracks[it].undo() }
             if (open.isNotEmpty()) cur = open[0]
         } else {
@@ -433,75 +441,39 @@ class PairedBandStaircase(lo: Double = -9.0, hi: Double = 9.0, start: Double = 0
     }
 
     override val result: Double get() = Math.rint((tracks[0].result + tracks[1].result) / 2 * 2) / 2
+
+    /** 한 바퀴 안에서 대답이 흔들림: 두 계단이 각자 끝났는데 결과가 SHAKY_DB 넘게 다름 ('여기서 확정'으로 끝냈으면 아님) */
+    val shaky: Boolean get() = !forcedDone && order.none { it < 0 } && tracks.all { it.done } &&
+        kotlin.math.abs(tracks[0].result - tracks[1].result) > Calib.SHAKY_DB + 1e-9
 }
 
-// ---------------- 공진 위치 찾기 (스윕) ----------------
+// ---------------- 공진 위치 찾기 (톤 제너레이터, PC app/core/sweep.py) ----------------
+/**
+ * 4k ~ 13k 사인을 사용자가 슬라이더로 직접 움직이며 갑자기 커지는 곳(공진)·작아지는 곳(골)을 표시.
+ * 톤 음량은 평균 귀라면 어디서나 같은 크기로 들리게 맞춤 (개인화 크기 비교와 같은 예측).
+ * 찾은 피크는 가까운 6k·8k·10k 단계의 중심을 옮기는 데만 씀 (단계 수는 그대로).
+ */
 object Sweep {
     const val LO = 4000.0; const val HI = 13000.0
-    const val RATE = 0.11
-    val SWEEP_S: Double = Math.rint(log2(HI / LO) / RATE * 10) / 10
-    const val PASSES = 3
-    const val VOTE_MIN = 2
-    const val GAP_S = 1.5; const val TAIL_S = 0.5; const val FADE_S = 0.05
-    const val REACTION_S = 0.3
+    const val FINE_OCT = 1.0 / 48            // ◀ ▶ 한 번 (약 1.5%)
+    const val GLIDE_S = 0.05                 // 슬라이더를 따라가는 시간 상수
+    const val FADE_S = 0.05
     const val MERGE_OCT = 0.15
     const val MAX_MOVE_OCT = 0.4
     const val MIN_SPACING_OCT = 0.2
     private val OCT = log2(HI / LO)
-    private val R = OCT / SWEEP_S
 
-    fun totalS() = PASSES * SWEEP_S + (PASSES - 1) * GAP_S + TAIL_S
+    fun clamp(f: Double) = f.coerceIn(LO, HI)
+    /** 슬라이더 위치 0~1 → 주파수 (로그 간격) */
+    fun posToFreq(x: Double) = clamp(LO * 2.0.pow(OCT * x.coerceIn(0.0, 1.0)))
+    fun freqToPos(f: Double) = log2(clamp(f) / LO) / OCT
+    fun stepFreq(f: Double, n: Int) = clamp(f * 2.0.pow(FINE_OCT * n))
 
-    /** 재생 시각 → (회차 1~, 주파수). 쉬는 구간이면 null */
-    fun freqAt(t: Double): Pair<Int, Double>? {
-        if (t < 0) return null
-        val period = SWEEP_S + GAP_S
-        val k = (t / period).toInt()
-        if (k >= PASSES) return null
-        val t1 = t - k * period
-        if (t1 >= SWEEP_S) return null
-        return (k + 1) to LO * 2.0.pow(R * t1)
-    }
-
-    fun passAt(t: Double) = min((max(t, 0.0) / (SWEEP_S + GAP_S)).toInt() + 1, PASSES)
-
-    /** level(f) = 그 주파수 사인의 디지털 RMS(dB). [올라가기][쉼] × PASSES 모노 */
-    fun signal(level: (Double) -> Double, sr: Int = 48000): FloatArray {
-        val n = (sr * SWEEP_S).toInt()
-        val k = R * ln(2.0)
-        val fs = DoubleArray(80) { LO * (HI / LO).pow(it / 79.0) }
-        val lfs = DoubleArray(80) { ln(fs[it]) }
-        val lv = DoubleArray(80) { level(fs[it]) }
-        val m = (sr * FADE_S).toInt()
-        val s = FloatArray(n) { i ->
-            val t = i.toDouble() / sr
-            val f = LO * exp(k * t)
-            val amp = kotlin.math.sqrt(2.0) * 10.0.pow(Fr.interp(ln(f), lfs, lv) / 20)
-            var v = kotlin.math.sin(2 * Math.PI * LO * (exp(k * t) - 1) / k) * amp
-            if (i < m) v *= 0.5 - 0.5 * kotlin.math.cos(Math.PI * i / (m - 1))
-            if (i >= n - m) v *= 0.5 - 0.5 * kotlin.math.cos(Math.PI * (n - 1 - i) / (m - 1))
-            v.toFloat()
-        }
-        val gap = (sr * GAP_S).toInt(); val tail = (sr * TAIL_S).toInt()
-        val out = FloatArray(PASSES * n + (PASSES - 1) * gap + tail)
-        for (p in 0 until PASSES) s.copyInto(out, p * (n + gap))
-        return out
-    }
-
-    /** 누른 위치들(회차, 주파수) → 공진 위치 (낮은 순) */
-    fun estimate(marks: List<Pair<Int, Double>>): List<Double> {
-        val lag = 2.0.pow(R * REACTION_S)
-        val pts = marks.map { (p, f) -> f / lag to p }.sortedWith(compareBy({ it.first }, { it.second }))
-        val groups = ArrayList<MutableList<Pair<Double, Int>>>()
-        for ((f, p) in pts) if (groups.isNotEmpty() && log2(f / groups.last().last().first) <= MERGE_OCT) groups.last() += f to p else groups += mutableListOf(f to p)
-        val out = ArrayList<Double>()
-        for (g in groups) {
-            val per = g.groupBy({ it.second }, { it.first })
-            if (per.size < VOTE_MIN) continue
-            val vals = per.values.map { v -> exp(v.map { ln(it) }.average()) }
-            out += exp(Calib.median(vals.map { ln(it) }))
-        }
-        return out
+    /** 표시한 주파수들 → 공진 위치 (낮은 순). MERGE_OCT 안끼리 하나로 (기하 평균) */
+    fun merge(freqs: List<Double>): List<Double> {
+        val groups = ArrayList<MutableList<Double>>()
+        for (f in freqs.sorted()) if (groups.isNotEmpty() && log2(f / groups.last().last()) <= MERGE_OCT) groups.last() += f else groups += mutableListOf(f)
+        return groups.map { g -> exp(g.map { ln(it) }.average()) }
     }
 
     /** 찾은 위치를 가까운 단계에 하나씩 → {키: 새 중심} */

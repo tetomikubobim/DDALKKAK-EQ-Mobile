@@ -1,5 +1,13 @@
 package com.ddalkkak.eq.ui
 
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.Icons
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -19,7 +27,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -64,11 +71,12 @@ fun SquigScreen(modifier: Modifier, onBack: () -> Unit, onUse: (TuneHub.Measured
     var picked by remember { mutableStateOf<Squig.Phone?>(null) }
     var meas by remember { mutableStateOf<TuneHub.Measured?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var rigF by remember { mutableStateOf("all") }        // all | 5128 | none (PC 와 같음)
     var msg by remember { mutableStateOf<Pair<String, Color>?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) { while (true) { version = idx.version; if (idx.finished) break; delay(500) } }
-    LaunchedEffect(query, version) {
+    LaunchedEffect(query, version, rigF) {
         delay(200)
         val q = query
         results = withContext(Dispatchers.Default) {
@@ -77,17 +85,20 @@ fun SquigScreen(modifier: Modifier, onBack: () -> Unit, onUse: (TuneHub.Measured
             if (share?.first != null) {
                 val db = share.first!!
                 idx.phones().filter { p -> p.db == db && share.second.any { n -> n.equals(p.file, true) } }
-            } else Squig.search(idx.phones(), q, 100, rig to kind, idx.blocked)
+            } else Squig.search(idx.phones(), q, 300, rig to kind, idx.blocked)
+                .filter { when (rigF) { "5128" -> it.db.rig == "5128"; "none" -> it.db.rig == null; else -> true } }.take(100)
         }
     }
 
+    val scroll = rememberScrollState()
     fun pick(p: Squig.Phone) {
         picked = p; meas = null; msg = null; busy = true
+        scope.launch { scroll.animateScrollTo(0) }
         scope.launch {
             try {
                 val texts = withContext(Dispatchers.IO) { Squig.download(p, idx.cache) }
                 val ch = withContext(Dispatchers.Default) { texts.map { Fr.loadText(it) } }
-                meas = TuneHub.Measured(ch, "${p.title}${if (p.variant.isNotEmpty()) " (${p.variant})" else ""} · ${p.db.label}", p.title, p.db)
+                meas = TuneHub.Measured(ch, "${p.title}${if (p.variant.isEmpty()) "" else if (p.variant.startsWith("(")) " ${p.variant}" else " (${p.variant})"} · ${p.db.label}", p.title, p.db)
             } catch (e: Squig.Blocked) {
                 idx.markBlocked(p.db); msg = (e.message ?: "막힌 사이트예요") to C.Orange
             } catch (e: Exception) {
@@ -114,10 +125,12 @@ fun SquigScreen(modifier: Modifier, onBack: () -> Unit, onUse: (TuneHub.Measured
         }
     }
 
-    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    Column(modifier.fillMaxSize().verticalScroll(scroll)) {
         BackTitle("측정 찾기 (Squiglink)", onBack)
         Card {
             OutlinedTextField(query, { query = it }, label = { Text("기기 이름 또는 공유 링크") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            VSpace(8)
+            Segmented(listOf("all" to "모든 장비", "5128" to "5128 만", "none" to "표시 없음"), rigF, { rigF = it })
             VSpace(4)
             val pr = idx.progress()
             Hint(if (pr[3] == 1) "사이트 ${pr[1]}곳 · 측정 ${idx.phones().size}개" + (if (pr[2] > 0) " (못 받은 곳 ${pr[2]})" else "")
@@ -135,24 +148,36 @@ fun SquigScreen(modifier: Modifier, onBack: () -> Unit, onUse: (TuneHub.Measured
             Card {
                 Text(m.source, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 m.db?.let { db -> Hint("${db.kindLabel} · 장비 ${db.rigLabel}") }
-                val curves = remember(m) {
+                val curves = remember(m, C.dark) {
                     val cols = listOf(C.Blue, C.Accent)
-                    m.channels.mapIndexed { i, c -> Curve(Fr.GRID, Fr.normalizeAt(c), cols[i % 2], 1.6f, false, if (m.channels.size > 1) listOf("L", "R")[i] else "측정") }
+                    val one = m.channels.size == 1
+                    m.channels.mapIndexed { i, c ->
+                        val on = one || m.pick == -1 || m.pick == i
+                        Curve(Fr.GRID, Fr.normalizeAt(c), if (on) cols[i % 2] else C.Gray, if (on) 1.6f else 1f, !on, if (one) "측정" else listOf("L", "R")[i])
+                    } + (if (!one && m.pick == -1) listOf(Curve(Fr.GRID, Fr.normalizeAt(Fr.average(m.channels)), C.Ink, 1.4f, true, "평균")) else emptyList())
                 }
                 FrGraph(curves); Legend(curves)
+                if (m.channels.size > 1) {
+                    VSpace(6)
+                    Segmented(listOf("-1" to "L·R 평균", "0" to "L 만", "1" to "R 만"), m.pick.toString(), { meas = m.copy(pick = it.toInt()) })
+                    VSpace(2)
+                    Hint("좌우가 많이 다르면 한쪽이 잘못 측정됐을 수 있어요 — 저음이 빠졌거나 고음이 혼자 튀는 쪽을 빼고 골라요.")
+                }
                 VSpace(6)
                 Button({ onUse(m) }, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text(useLabel) }
             }
         }
         if (query.isNotBlank()) {
             SectionLabel("검색 결과 ${results.size}개")
-            for (p in results) {
-                val blocked = p.db.baseUrl in idx.blocked
-                Card(onClick = { pick(p) }) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+            if (results.isEmpty()) Card { Hint(if (idx.progress()[3] == 1) "찾는 기기가 없어요. 영문 이름 일부로 찾아 보세요." else "목록을 받는 중이라 더 나올 수 있어요…") }
+            else Card {
+                results.forEachIndexed { n, p ->
+                    if (n > 0) Divider()
+                    val blocked = p.db.baseUrl in idx.blocked
+                    Row(Modifier.fillMaxWidth().clickable { pick(p) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(p.title + if (p.variant.isNotEmpty()) " · ${p.variant}" else "", fontSize = 15.sp,
-                                fontWeight = if (p == picked) FontWeight.Bold else FontWeight.Normal)
+                                fontWeight = if (p == picked) FontWeight.Bold else FontWeight.Normal, color = if (p == picked) C.Accent else C.Text)
                             Hint(p.db.label)
                         }
                         Badge(p.db.kindLabel, C.Text2)
@@ -210,7 +235,7 @@ fun NewProfileScreen(modifier: Modifier, onBack: () -> Unit, onCreated: (String)
         preview?.let { r ->
             Card {
                 val t = r.deviceTarget(); val al = r.alignedMeasurement()
-                val curves = listOf(Curve(Fr.GRID, al, Color(0xFF111111), 1.4f, false, "측정치"), Curve(Fr.GRID, t, C.Accent, 2f, true, "타겟"))
+                val curves = listOf(Curve(Fr.GRID, al, C.Ink, 1.4f, false, "측정치"), Curve(Fr.GRID, t, C.Accent, 2f, true, "타겟"))
                 FrGraph(curves); Legend(curves)
             }
         }
@@ -246,7 +271,9 @@ fun TargetPicker(list: List<TargetSpec>, cur: TargetSpec?, onPick: (TargetSpec) 
             Text(cur?.name ?: "타겟 없음", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             cur?.let { Hint(it.tooltip.ifEmpty { it.modeLabel }) }
         }
-        Text(if (open) "▴" else "▾", color = C.Accent, fontSize = 18.sp)
+        Box(Modifier.size(44.dp).background(C.AccentSoft, RoundedCornerShape(22.dp)), contentAlignment = Alignment.Center) {
+            Icon(if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null, tint = C.Accent, modifier = Modifier.size(32.dp))
+        }
     }
     if (open) for (s in list) {
         Text(s.name, fontSize = 15.sp, color = if (s.name == cur?.name) C.Accent else C.Text,
@@ -278,12 +305,12 @@ fun AutoEqEditor(s: AutoEqSettings, onChange: (AutoEqSettings) -> Unit) {
             Text(fmt(v), fontSize = 14.sp)
         }
     }
-    row("필터 수", s.nFilters.toFloat(), 3f..20f, 16, { "${it.roundToInt()}개" }) { s.copy(nFilters = it.roundToInt()) }
-    row("위 끝", (s.fHi / 1000).toFloat(), 4f..16f, 11, { "${it.roundToInt()}kHz" }) { s.copy(fHi = it.roundToInt() * 1000.0) }
+    row("최대 필터", s.nFilters.toFloat(), 3f..20f, 16, { "${it.roundToInt()}개" }) { s.copy(nFilters = it.roundToInt()) }
+    row("주파수 범위", (s.fHi / 1000).toFloat(), 4f..16f, 11, { "~${it.roundToInt()}kHz" }) { s.copy(fHi = it.roundToInt() * 1000.0) }
     row("최대 부스트", s.gHi.toFloat(), 3f..12f, 8, { "+${it.roundToInt()}dB" }) { s.copy(gHi = it.roundToInt().toDouble()) }
     row("최대 Q", s.qHi.toFloat(), 1f..6f, 9, { "%.1f".format(it) }) { s.copy(qHi = (it * 2).roundToInt() / 2.0) }
     if (s.fHi > Fitting.AUTOEQ_SAFE_HI) Hint("⚠ 8kHz 위는 개인화(6k·8k·10k·초고역)가 귀로 맞추는 구간이라 AutoEQ 와 겹쳐요.", C.Orange)
-    Hint("기본: 20Hz~8kHz · ±12dB · Q 0.5~3 · 필터 10개 (PC 와 같음)")
+    Hint("기본: 20Hz~8kHz · ±12dB · Q 0.5~3 · 필터 최대 10개 (PC 와 같음). 필터 수는 상한이라, 남은 오차가 작으면 그보다 적게 써요.")
 }
 
 /** 레시피가 있는 프로필: 타겟·틸트·AutoEQ 다시 맞추기 */
@@ -313,7 +340,7 @@ fun TuneScreen(modifier: Modifier, id: String, onBack: () -> Unit, onChangeMeasu
         BackTitle("타겟 · AutoEQ", onBack)
         Hint("측정: ${r.measSource.ifEmpty { "PC 에서 받은 측정" }}", modifier = Modifier.padding(start = 20.dp))
         Card {
-            val curves = remember(p) { profileCurves(p) }
+            val curves = remember(p, C.dark) { profileCurves(p) }
             FrGraph(curves); Legend(curves)
             if (busy) Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.padding(end = 8.dp), color = C.Accent); Hint("맞추는 중…") }
             note?.let { Hint(it) }

@@ -45,6 +45,8 @@ data class Profile(
     val gainR: Double = 0.0,
     /** 만드는 법 (측정·타겟·AutoEQ·취향·개인화). 있으면 폰에서 다시 보정·개인화 가능 — 값을 바꾸면 filters 를 다시 계산 */
     val recipe: com.ddalkkak.eq.tune.Recipe? = null,
+    /** PC 에서 받은 그대로의 만드는 법 ('PC 값으로' 되돌릴 때) */
+    val recipePc: com.ddalkkak.eq.tune.Recipe? = null,
 ) {
     val hasChannelEq: Boolean get() = filtersL.isNotEmpty() || filtersR.isNotEmpty() ||
         kotlin.math.abs(gainL) >= 0.05 || kotlin.math.abs(gainR) >= 0.05
@@ -106,7 +108,13 @@ data class Profile(
             .put("R", JSONObject().put("preamp", ch.second.preamp).put("filters", filtersJson(ch.second.filters))))
         put("balance", if (balance.isEmpty()) JSONObject.NULL else JSONObject(balance))
         put("sent", java.time.Instant.now().toString())
+        // 만드는 법도 → PC 가 PC 프로필로 그대로 (이어서 고칠 수 있게). 필터를 손으로 고쳤으면 안 맞으니 필터만
+        recipe?.takeIf { r -> sameFilters(r.allFilters(), filters) }?.let { put("recipe", it.toJson()) }
     }
+
+    private fun sameFilters(a: List<com.ddalkkak.eq.dsp.Filter>, b: List<com.ddalkkak.eq.dsp.Filter>) = a.size == b.size &&
+        a.zip(b).all { (x, y) -> x.type == y.type && kotlin.math.abs(x.fc - y.fc) < 0.5 && kotlin.math.abs(x.gain - y.gain) < 0.05 &&
+            kotlin.math.abs(x.q - y.q) < 0.01 && x.enabled == y.enabled }
 
     // ----- JSON (앱 저장용) -----
     fun toJson(): JSONObject = JSONObject().apply {
@@ -123,6 +131,7 @@ data class Profile(
         put("firName", firName); put("firMode", firMode); put("firGainDb", firGainDb); put("firRev", firRev)
         put("filtersL", filtersJson(filtersL)); put("filtersR", filtersJson(filtersR)); put("gainL", gainL); put("gainR", gainR)
         recipe?.let { put("recipe", it.toJson()) }
+        recipePc?.let { if (it != recipe) put("recipe_pc", it.toJson()) }
     }
 
     companion object {
@@ -142,6 +151,8 @@ data class Profile(
             filtersL = parseFilters(o.optJSONArray("filtersL")), filtersR = parseFilters(o.optJSONArray("filtersR")),
             gainL = o.optDouble("gainL", 0.0), gainR = o.optDouble("gainR", 0.0),
             recipe = o.optJSONObject("recipe")?.let { runCatching { com.ddalkkak.eq.tune.Recipe.fromJson(it) }.getOrNull() },
+            recipePc = o.optJSONObject("recipe_pc")?.let { runCatching { com.ddalkkak.eq.tune.Recipe.fromJson(it) }.getOrNull() }
+                ?: if (o.optString("pcId").isNotEmpty()) o.optJSONObject("recipe")?.let { runCatching { com.ddalkkak.eq.tune.Recipe.fromJson(it) }.getOrNull() } else null,
         )
 
         /** PC 묶음 → 프로필. id 는 PC id + 이름 (같은 기기를 다시 받으면 덮어씀). */
@@ -165,7 +176,7 @@ data class Profile(
                 irRates = b.optJSONArray("convolution")?.let { a -> List(a.length()) { a.getJSONObject(it).getInt("rate") } } ?: emptyList(),
                 // 만드는 법 (PC v1.3.1+). 없으면 예전처럼 필터만 — 폰에서 다시 보정은 안 됨
                 recipe = b.optJSONObject("recipe")?.let { runCatching { com.ddalkkak.eq.tune.Recipe.fromJson(it) }.getOrNull() },
-            )
+            ).let { it.copy(recipePc = it.recipe) }
         }
 
         fun idFor(pcId: String, name: String): String =
@@ -207,7 +218,7 @@ data class Profile(
         graphFreq.contentEquals(other.graphFreq) && measurement.contentEquals(other.measurement) &&
         target.contentEquals(other.target) && firName == other.firName && firMode == other.firMode &&
         firGainDb == other.firGainDb && firRev == other.firRev && filtersL == other.filtersL &&
-        filtersR == other.filtersR && gainL == other.gainL && gainR == other.gainR && recipe == other.recipe
+        filtersR == other.filtersR && gainL == other.gainL && gainR == other.gainR && recipe == other.recipe && recipePc == other.recipePc
 
     override fun hashCode(): Int = id.hashCode() * 31 + filters.hashCode() * 7 + balance.hashCode()
 }

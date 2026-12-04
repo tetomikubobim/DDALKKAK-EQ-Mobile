@@ -37,7 +37,21 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
     val outputSession: Int get() = track?.audioSessionId ?: 0
 
 
+    /** IR 을 바꾸면 예전 것에서 새 것으로 0.3초 동안 크로스페이드 (프리앰프가 바뀌어도 툭 튀지 않게) */
     fun setIr(irs: List<FloatArray>) { conv = Convolver(irs, block) }
+    // 오디오 스레드만
+    private var convCur: Convolver? = null
+    private var convOld: Convolver? = null
+    private var irMix = 1f
+    private val irStep = 1f / (0.3f * fs)
+    private val outOld = FloatArray(block * 2)
+
+    /** 처음 소리가 캡처되면 한 번 (서비스가 원래 소리를 천천히 줄이고, 여기선 같은 시간 동안 천천히 키움) */
+    @Volatile var onFirstSignal: (() -> Unit)? = null
+    private var gotSignal = false
+    private var outGain = 0f
+    private val outStep = 1f / (0.3f * fs)
+    private var startedExcl: Set<Int>? = null
 
     // ----- 크로스피드 · 리버브: 다른 스레드가 정하고(want), 오디오 스레드가 부드럽게 따라감 (끊김·딸깍 없이) -----
     @Volatile private var spWant: SpatialIir? = null
@@ -106,7 +120,10 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
 
     @SuppressLint("MissingPermission")
     fun start(excludedUids: Collection<Int>) {
+        // 이미 같은 조건으로 돌고 있으면 다시 열지 않음 (다시 열면 소리가 잠깐 끊김)
+        if (running && startedExcl == excludedUids.toSet()) return
         stop()
+        startedExcl = excludedUids.toSet()
         val cfg = AudioPlaybackCaptureConfiguration.Builder(projection)
             .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
             .addMatchingUsage(AudioAttributes.USAGE_GAME)
@@ -148,15 +165,32 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
                 got += r
             }
             if (!running || got < inb.size) break
-            for (v in inb) acc += v * v
+            var blk = 0.0
+            for (v in inb) blk += v * v
+            acc += blk
             cnt += inb.size
+            if (!gotSignal && blk / inb.size > 1e-9) { gotSignal = true; onFirstSignal?.invoke() }
             if (cnt >= fs) {
                 inputRms = sqrt(acc / cnt).toFloat(); acc = 0.0; cnt = 0
                 Log.d("ConvEngine", "캡처 RMS %.5f".format(inputRms))
             }
             spatialBlock(inb)
             val c = conv
+            if (c !== convCur) { convOld = convCur; convCur = c; irMix = if (convOld == null) 1f else 0f }
             if (c == null) inb.copyInto(outb) else c.process(inb, outb)
+            convOld?.let { o ->
+                o.process(inb, outOld)
+                for (i in 0 until block) {
+                    irMix = minOf(1f, irMix + irStep)
+                    for (k in 2 * i..2 * i + 1) outb[k] = outOld[k] + (outb[k] - outOld[k]) * irMix
+                }
+                if (irMix >= 1f) convOld = null
+            }
+            // 시작: 첫 소리가 들어오면 0.3초 동안 키움 (그 사이 원래 소리는 줄어듦 → 두 소리가 겹쳐 커지지 않음)
+            if (outGain < 1f) for (i in 0 until block) {
+                if (gotSignal) outGain = minOf(1f, outGain + outStep)
+                outb[2 * i] *= outGain; outb[2 * i + 1] *= outGain
+            }
             for (i in outb.indices) outb[i] = outb[i].coerceIn(-1f, 1f)       // 혹시 넘어도 찢어지지 않게
             trk.write(outb, 0, outb.size, AudioTrack.WRITE_BLOCKING)
         }
@@ -170,5 +204,6 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
         record?.let { runCatching { it.release() } }
         track?.let { AppState.ownSessions -= it.audioSessionId; runCatching { it.stop(); it.release() } }
         record = null; track = null
+        startedExcl = null
     }
 }

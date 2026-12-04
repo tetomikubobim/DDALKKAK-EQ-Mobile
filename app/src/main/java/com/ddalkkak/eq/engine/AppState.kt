@@ -3,6 +3,7 @@ package com.ddalkkak.eq.engine
 import android.content.Context
 import android.content.Intent
 import android.media.AudioDeviceCallback
+import android.os.Build
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Handler
@@ -39,6 +40,8 @@ object AppState {
     val output: StateFlow<OutputDevice?> = _output.asStateFlow()
     private val _deviceMap = MutableStateFlow<Map<String, String>>(emptyMap())
     val deviceMap: StateFlow<Map<String, String>> = _deviceMap.asStateFlow()
+    /** 자동 전환: 지금 출력 기기에 연결된 프로필이 없고, 쓰던 프로필은 다른 기기 전용 → EQ 를 잠깐 쉼 (연결된 기기로 돌아오면 다시) */
+    val autoPaused = MutableStateFlow(false)
     private val _autoSwitch = MutableStateFlow(true)
     val autoSwitch: StateFlow<Boolean> = _autoSwitch.asStateFlow()
     private val _bootStart = MutableStateFlow(true)
@@ -57,6 +60,8 @@ object AppState {
     val seenApps: StateFlow<Map<String, Long>> = _seenApps.asStateFlow()
     /** 서비스가 보는 지금 재생 세션 → 패키지, 그중 EQ 를 붙인 세션 */
     val liveSessions = MutableStateFlow<Map<Int, String>>(emptyMap())
+    /** 지금 소리를 내고 있는(재생 중) 미디어 앱 패키지 */
+    val playingApps = MutableStateFlow<Set<String>>(emptySet())
     val attachedSessions = MutableStateFlow<Set<Int>>(emptySet())
     private val _pairing = MutableStateFlow<Pairing?>(null)
     val pairing: StateFlow<Pairing?> = _pairing.asStateFlow()
@@ -74,6 +79,11 @@ object AppState {
     val reverbOn: StateFlow<Boolean> = _reverbOn.asStateFlow()
     private val _reverbAmount = MutableStateFlow(50.0)
     val reverbAmount: StateFlow<Double> = _reverbAmount.asStateFlow()
+
+    /** 화면 테마: system(폰 설정 따라) | light | dark */
+    private val _theme = MutableStateFlow("system")
+    val theme: StateFlow<String> = _theme.asStateFlow()
+    fun setTheme(v: String) { _theme.value = v; store.theme = v }
 
     fun setSpatialOn(on: Boolean) { spatialBypass.value = false; _spatialOn.value = on; store.spatialOn = on }
     fun setReverbOn(on: Boolean) { _reverbOn.value = on; store.reverbOn = on }
@@ -106,10 +116,23 @@ object AppState {
         SpatialFx.load(app)
         loadFromStore()
         val am = app.getSystemService(AudioManager::class.java)
+        val main = Handler(Looper.getMainLooper())
+        // 기기 연결·해제 + 출력 경로 변경(블루투스 ↔ 폰 스피커, 블루투스 기기끼리 바꾸기 등). 경로는 조금 늦게 바뀌어서 한 번 더 확인
+        val later = Runnable { refreshOutput() }
+        fun changed() { refreshOutput(); main.removeCallbacks(later); main.postDelayed(later, 800) }
         am.registerAudioDeviceCallback(object : AudioDeviceCallback() {
-            override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>?) = refreshOutput()
-            override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>?) = refreshOutput()
-        }, Handler(Looper.getMainLooper()))
+            override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>?) = changed()
+            override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>?) = changed()
+        }, main)
+        runCatching {
+            @Suppress("DEPRECATION")
+            app.getSystemService(android.media.MediaRouter::class.java).addCallback(android.media.MediaRouter.ROUTE_TYPE_LIVE_AUDIO,
+                object : android.media.MediaRouter.SimpleCallback() {
+                    override fun onRouteSelected(router: android.media.MediaRouter?, type: Int, info: android.media.MediaRouter.RouteInfo?) = changed()
+                    override fun onRouteUnselected(router: android.media.MediaRouter?, type: Int, info: android.media.MediaRouter.RouteInfo?) = changed()
+                    override fun onRouteChanged(router: android.media.MediaRouter?, info: android.media.MediaRouter.RouteInfo?) = changed()
+                }, android.media.MediaRouter.CALLBACK_FLAG_UNFILTERED_EVENTS)
+        }
         refreshOutput()
         if (_enabled.value) startService() else Notifier.showOff(app, true)
     }
@@ -132,7 +155,8 @@ object AppState {
         _noCaptureApps.value = store.noCaptureApps
         _pairing.value = store.pairing
         _autoUpdate.value = store.autoUpdate
-        _spatialOn.value = store.spatialOn
+        _spatialOn.value = false                  // 캡처는 앱을 다시 켜면 끊겨 있으므로 크로스피드도 꺼진 채로 시작
+        _theme.value = store.theme
         _reverbOn.value = store.reverbOn
         _reverbAmount.value = store.reverbAmount.toDouble().takeIf { it >= 0 } ?: SpatialFx.defaultAmount
     }
@@ -171,7 +195,21 @@ object AppState {
         setDeviceMap(_deviceMap.value.filterValues { it != p.id })
     }
 
+    /** 사용자가 고름. 다른 출력 기기에 연결된 프로필이면 그 기기에서만 소리를 바꿈 (지금 기기에선 쉼) */
     fun setActive(id: String?) {
+        pick(id)
+        autoPaused.value = pausedFor(id)
+    }
+
+    /** 출력 기기별 자동 전환이 켜져 있고, 이 프로필이 다른 기기(들)에만 연결돼 있으면 쉼 */
+    private fun pausedFor(id: String?): Boolean {
+        if (!_autoSwitch.value || id == null) return false
+        val keys = _deviceMap.value.filterValues { it == id }.keys
+        val cur = _output.value?.key ?: return false
+        return keys.isNotEmpty() && cur !in keys
+    }
+
+    private fun pick(id: String?) {
         _activeId.value = id
         store.activeId = id
     }
@@ -194,6 +232,7 @@ object AppState {
     fun setDeviceMap(m: Map<String, String>) {
         _deviceMap.value = m
         store.deviceMap = m
+        if (::app.isInitialized && _autoSwitch.value) _output.value?.let { applyAutoSwitch(it) }   // 연결을 바꾸면 바로 반영
     }
 
     fun setBootStart(on: Boolean) { _bootStart.value = on; store.bootStart = on }
@@ -236,7 +275,7 @@ object AppState {
     fun setAutoSwitch(on: Boolean) {
         _autoSwitch.value = on
         store.autoSwitch = on
-        if (on) _output.value?.let { od -> _deviceMap.value[od.key]?.let { id -> if (_profiles.value.any { it.id == id }) setActive(id) } }
+        if (on) _output.value?.let { applyAutoSwitch(it) } else autoPaused.value = false
     }
 
     fun linkCurrentDevice(profileId: String) {
@@ -259,16 +298,42 @@ object AppState {
         else -> "폰 스피커"
     }
 
+    /** 음악이 실제로 나가는 기기 (안드로이드 13+). 못 알면 연결된 기기 중 우선순위로 */
+    private fun routedOutput(am: AudioManager, outs: Array<AudioDeviceInfo>): AudioDeviceInfo? {
+        if (Build.VERSION.SDK_INT >= 33) runCatching {
+            val attrs = android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build()
+            for (a in am.getAudioDevicesForAttributes(attrs)) {
+                val hit = outs.firstOrNull { it.type == a.type && (a.address.isBlank() || it.address == a.address) }
+                    ?: outs.firstOrNull { it.type == a.type }
+                if (hit != null && hit.type in PRIORITY) return hit
+            }
+        }
+        return PRIORITY.firstNotNullOfOrNull { t -> outs.firstOrNull { it.type == t } }
+    }
+
     private fun refreshOutput() {
         val am = app.getSystemService(AudioManager::class.java)
         val outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        val d = PRIORITY.firstNotNullOfOrNull { t -> outs.firstOrNull { it.type == t } } ?: return
+        val d = routedOutput(am, outs) ?: return
         val pn = d.productName?.toString().orEmpty()
         val name = if (d.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER || pn.isBlank()) typeName(d.type) else "${typeName(d.type)} · $pn"
         val od = OutputDevice("${d.type}:$pn", name, d.type)
         if (od == _output.value) return
+        android.util.Log.i("AppState", "출력 바뀜: ${od.name}")
         _output.value = od
-        if (_autoSwitch.value) _deviceMap.value[od.key]?.let { id -> if (_profiles.value.any { it.id == id }) setActive(id) }
+        if (_autoSwitch.value) applyAutoSwitch(od)
+    }
+
+    /**
+     * 출력 기기별 자동 전환: 연결된 프로필이 있으면 그걸로 (쉬던 중이면 다시 켬).
+     * 없고 지금 프로필이 다른 기기에 연결된 거면 EQ 를 쉼 (예: 블루투스 이어폰 프로필을 폰 스피커에 걸지 않게).
+     * 지금 프로필이 어느 기기에도 연결 안 된 거면 그대로 둠.
+     */
+    private fun applyAutoSwitch(od: OutputDevice) {
+        val map = _deviceMap.value
+        val id = map[od.key]?.takeIf { pid -> _profiles.value.any { it.id == pid } }
+        if (id != null) { pick(id); autoPaused.value = false; return }
+        autoPaused.value = pausedFor(_activeId.value)
     }
 
     /** 출력 기기 키 → 화면 이름 (예: "블루투스 · WH-1000XM5") */
@@ -290,7 +355,7 @@ object AppState {
     /** 복제본은 폰 프리셋 (PC 에서 다시 받아도 안 덮어씀). 그래프용 측정치·타겟은 그대로. */
     fun duplicate(src: Profile, name: String): Profile {
         val p = src.copy(id = newLocalId(), name = name, pcId = null, pcCreated = null, filtersFromPc = emptyList(),
-            balancePc = emptyMap(), pcL = null, pcR = null, irRates = emptyList())
+            balancePc = emptyMap(), pcL = null, pcR = null, irRates = emptyList(), recipePc = null)
         if (src.hasFir) runCatching { store.firFile(src.id).copyTo(store.firFile(p.id), overwrite = true) }
         upsert(p)
         return p

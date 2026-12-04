@@ -67,7 +67,7 @@ object LinkClient {
             }
         }
         val found = discover(p.pcId) ?: throw LinkException(
-            "PC 를 못 찾았어요. PC 에서 '폰으로 보내기' 창을 열어 두고, 같은 와이파이인지 확인해 주세요")
+            "PC 를 못 찾았어요. PC 에서 '폰으로 주고받기' 창을 열어 두고, 같은 와이파이인지 확인해 주세요")
         return p.copy(hosts = listOf(found.first) + (p.hosts - found.first), port = found.second)
     }
 

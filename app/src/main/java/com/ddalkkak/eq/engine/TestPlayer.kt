@@ -6,8 +6,12 @@ import android.media.AudioTrack
 import com.ddalkkak.eq.dsp.Biquad
 import com.ddalkkak.eq.dsp.Fft
 import com.ddalkkak.eq.dsp.Filter
+import com.ddalkkak.eq.dsp.Fr
+import com.ddalkkak.eq.tune.Sweep
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
@@ -30,11 +34,11 @@ class TestPlayer {
     private var srcKey: String? = null
     private var pos = 0
     private var lead = 0                       // 새 소리 앞의 쉼 (샘플)
-    private var fadeOut = 0                    // 이전 소리를 줄이며 끝내는 남은 샘플
     private var loop = true
     private var coeffs: List<DoubleArray> = emptyList()
     private var state = Array(0) { DoubleArray(4) }
     private var gain = 1.0
+    private var tone: Tone? = null             // 있으면 src 대신 (공진 찾기)
     @Volatile private var written = 0L        // 지금까지 쓴 샘플 (트랙 프레임)
     @Volatile private var srcStartFrame = 0L  // 지금 소리가 시작한 프레임
 
@@ -51,12 +55,18 @@ class TestPlayer {
     fun setSource(key: String, x: FloatArray, restart: Boolean = true, leadS: Double = 0.0, loop: Boolean = true) {
         synchronized(lock) {
             if (!restart && key == srcKey) return
-            val wasPlaying = src.isNotEmpty() && running
-            src = x; srcKey = key; pos = 0; this.loop = loop
+            src = x; srcKey = key; pos = 0; this.loop = loop; tone = null
             lead = (leadS * fs).toInt()
-            fadeOut = if (wasPlaying) 0 else 0
             for (s in state) s.fill(0.0)
             srcStartFrame = written + lead
+        }
+    }
+
+    /** 톤 제너레이터를 소리로. 주파수는 tone.freq 로 바로 (끊김 없이 따라감) */
+    fun setTone(t: Tone) {
+        synchronized(lock) {
+            tone = t; src = FloatArray(0); srcKey = null; pos = 0; lead = 0
+            for (s in state) s.fill(0.0)
         }
     }
 
@@ -106,7 +116,9 @@ class TestPlayer {
             synchronized(lock) {
                 for (i in 0 until n) {
                     var x = 0.0
-                    if (lead > 0) lead--
+                    val tn = tone
+                    if (tn != null) x = tn.next()
+                    else if (lead > 0) lead--
                     else if (src.isNotEmpty()) {
                         if (pos >= src.size) { if (loop) pos = 0 }
                         if (pos < src.size) x = src[pos++].toDouble()
@@ -125,6 +137,31 @@ class TestPlayer {
             t.write(buf, 0, buf.size, AudioTrack.WRITE_BLOCKING)
             written += n
         }
+    }
+}
+
+/**
+ * 끊김 없이 주파수를 바꿀 수 있는 사인 (PC app/core/sweep.py Tone). freq 는 UI 스레드에서 바꿔도 됨.
+ * 로그 주파수가 목표로 GLIDE_S 시간 상수로 다가가고 위상은 이어서 → 슬라이더를 움직여도 딸깍 소리 없음.
+ * level(f) = 그 주파수 사인의 디지털 RMS(dB).
+ */
+class Tone(level: (Double) -> Double, f: Double, private val sr: Int = 48000) {
+    private val grid = DoubleArray(120) { ln(Sweep.LO) + it / 119.0 * ln(Sweep.HI / Sweep.LO) }
+    private val lv = DoubleArray(120) { level(exp(grid[it])) }
+    @Volatile var freq: Double = Sweep.clamp(f)
+        set(v) { field = Sweep.clamp(v) }
+    private var lf = ln(freq)
+    private var phase = 0.0
+    private var g = 0.0
+    private val a = 1.0 - exp(-1.0 / (Sweep.GLIDE_S * sr))
+    private val ga = 1.0 / (Sweep.FADE_S * sr)
+
+    fun next(): Double {
+        lf += (ln(freq) - lf) * a
+        phase += 2 * PI * exp(lf) / sr
+        if (phase > 2 * PI) phase -= 2 * PI
+        g = min(g + ga, 1.0)
+        return sin(phase) * sqrt(2.0) * 10.0.pow(Fr.interp(lf, grid, lv) / 20) * g
     }
 }
 
