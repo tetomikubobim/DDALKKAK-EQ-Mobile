@@ -1,13 +1,11 @@
 package com.ddalkkak.eq.engine
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
-import android.media.AudioPlaybackCaptureConfiguration
-import android.media.AudioRecord
 import android.media.AudioTrack
-import android.media.projection.MediaProjection
+import android.os.ParcelFileDescriptor
+import com.ddalkkak.eq.shell.IShellCapture
 import android.util.Log
 import com.ddalkkak.eq.dsp.Convolver
 import com.ddalkkak.eq.dsp.SpatialIir
@@ -15,22 +13,46 @@ import com.ddalkkak.eq.dsp.SpatialModel
 import kotlin.math.sqrt
 
 /**
- * 컨볼루션 모드: 다른 앱의 재생 소리를 캡처(AudioPlaybackCapture) → IR 컨볼루션 → 우리 트랙으로 다시 재생.
- * 원래 소리는 서비스가 그 앱 세션에 '음소거' 효과(DynamicsProcessing 입력 게인 -100 dB)를 붙여서 끔.
- * 캡처는 효과 '전' 소리라 음소거와 상관없이 원음이 들어옴.
- * - 캡처를 막아 둔 앱(allowAudioPlaybackCapture=false)은 캡처가 안 되므로 '재생 앱별 EQ'에서 제외해야 소리가 남
- * - 제외한 앱은 캡처에서도 빼서(excludeUid) 원래대로 들림
- * - HRTF 크로스피드(IIR, 좌우 섞기)·리버브(FIR)는 컨볼루션 앞에서: 캡처 → 크로스피드 (+ 리버브) → IR(PEQ·좌우·프리앰프) → 재생
+ * 컨볼루션 모드: 다른 앱의 재생 소리를 가져와서 → IR 컨볼루션 → 우리 트랙으로 다시 재생.
+ * 소리는 Shizuku 셸 권한 도우미(ShellCaptureService)가 원래 출력 대신 자기 녹음으로 돌려서 파이프로 넘겨 줌
+ * (48 kHz 스테레오 16비트). 캡처 동의가 필요 없고 캡처를 막은 앱(스포티파이 등)도 잡힘.
+ * 원래 소리는 출력으로 안 나가서 음소거도 필요 없음.
+ * - 제외한 앱·우리 앱은 도우미가 안 가져감 → 원래대로 들림
+ * - HRTF 크로스피드(IIR, 좌우 섞기)·리버브(FIR)는 컨볼루션 앞에서: 입력 → 크로스피드 (+ 리버브) → IR(PEQ·좌우·프리앰프) → 재생
  */
-class ConvEngine(private val ctx: Context, private val projection: MediaProjection) {
+class ConvEngine(private val ctx: Context, private val shell: IShellCapture) {
+    /** 도우미 파이프 (16비트 → float) */
+    private class PipeInput(val shell: IShellCapture, val pfd: ParcelFileDescriptor) {
+        private val inp = java.io.FileInputStream(pfd.fileDescriptor)
+        private var bytes = ByteArray(0)
+        /** len 개(좌우 섞인 샘플)를 다 채우거나, 끝나면 -1 */
+        fun read(buf: FloatArray, len: Int): Int {
+            if (bytes.size != len * 2) bytes = ByteArray(len * 2)
+            var got = 0
+            while (got < bytes.size) {
+                val r = try { inp.read(bytes, got, bytes.size - got) } catch (e: java.io.IOException) { -1 }
+                if (r <= 0) return -1
+                got += r
+            }
+            for (i in 0 until len) buf[i] = ((bytes[2 * i].toInt() and 0xff) or (bytes[2 * i + 1].toInt() shl 8)).toShort() / 32768f
+            return len
+        }
+        // 도우미가 쓰는 쪽을 닫으면 read 가 끝남
+        fun interrupt() { runCatching { shell.stop() } }
+        fun close() { runCatching { inp.close() }; runCatching { pfd.close() } }
+    }
+
+    /** 입력이 저절로 끝나면 (도우미가 죽음 등) — 서비스가 일반 EQ 로 돌아감 */
+    @Volatile var onEnded: (() -> Unit)? = null
+
     private val fs = 48000
     private val block = 512
     @Volatile private var conv: Convolver? = null
     @Volatile private var running = false
     private var thread: Thread? = null
-    private var record: AudioRecord? = null
+    private var input: PipeInput? = null
     private var track: AudioTrack? = null
-    /** 최근 입력 크기 (RMS, 진단: 계속 0 이면 캡처가 안 되는 앱) */
+    /** 최근 입력 크기 (RMS, 진단: 계속 0 이면 들어오는 소리가 없음) */
     @Volatile var inputRms = 0f
         private set
 
@@ -46,11 +68,12 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
     private val irStep = 1f / (0.3f * fs)
     private val outOld = FloatArray(block * 2)
 
-    /** 처음 소리가 캡처되면 한 번 (서비스가 원래 소리를 천천히 줄이고, 여기선 같은 시간 동안 천천히 키움) */
+    /** 처음 소리가 들어오면 한 번 (서비스가 재생 앱 세션의 EQ 효과를 뗌 — 두 번 걸리지 않게) */
     @Volatile var onFirstSignal: (() -> Unit)? = null
     private var gotSignal = false
     private var outGain = 0f
-    private val outStep = 1f / (0.3f * fs)
+    // 원래 소리는 경로가 바뀌는 순간 바로 사라지니 딸깍만 없게 짧게
+    private val outStep = 1f / (0.02f * fs)
     private var startedExcl: Set<Int>? = null
 
     // ----- 크로스피드 · 리버브: 다른 스레드가 정하고(want), 오디오 스레드가 부드럽게 따라감 (끊김·딸깍 없이) -----
@@ -118,25 +141,15 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
         }
     }
 
-    @SuppressLint("MissingPermission")
     fun start(excludedUids: Collection<Int>) {
         // 이미 같은 조건으로 돌고 있으면 다시 열지 않음 (다시 열면 소리가 잠깐 끊김)
         if (running && startedExcl == excludedUids.toSet()) return
         stop()
         startedExcl = excludedUids.toSet()
-        val cfg = AudioPlaybackCaptureConfiguration.Builder(projection)
-            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-            .addMatchingUsage(AudioAttributes.USAGE_GAME)
-            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-            .also { b -> b.excludeUid(android.os.Process.myUid()); excludedUids.forEach { b.excludeUid(it) } }
-            .build()
-        val fmt = AudioFormat.Builder().setSampleRate(fs).setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-            .setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build()
-        val rec = AudioRecord.Builder().setAudioFormat(fmt).setAudioPlaybackCaptureConfig(cfg)
-            .setBufferSizeInBytes(maxOf(AudioRecord.getMinBufferSize(fs, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_FLOAT), block * 8 * 4))
-            .build()
+        val uids = (excludedUids + android.os.Process.myUid()).toIntArray()
+        val inp = PipeInput(shell, shell.start(uids) ?: error("도우미가 파이프를 안 줌"))
         val trk = AudioTrack.Builder()
-            // 우리 출력은 다시 캡처되지 않게 (자기 uid 제외와 함께 이중으로)
+            // 우리 출력은 도우미가 다시 가져가지 않게 (자기 uid 제외)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_NONE).build())
             .setAudioFormat(AudioFormat.Builder().setSampleRate(fs).setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
@@ -145,26 +158,22 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .setTransferMode(AudioTrack.MODE_STREAM).build()
         AppState.ownSessions += trk.audioSessionId
-        record = rec; track = trk
+        input = inp; track = trk
         running = true
-        rec.startRecording()
         trk.play()
-        thread = Thread({ loop(rec, trk) }, "conv").apply { priority = Thread.MAX_PRIORITY; start() }
+        thread = Thread({
+            loop(inp, trk)
+            if (running) { Log.w("ConvEngine", "입력이 끊김"); onEnded?.invoke() }
+        }, "conv").apply { priority = Thread.MAX_PRIORITY; start() }
         Log.i("ConvEngine", "시작 (제외 uid ${excludedUids.size}개)")
     }
 
-    private fun loop(rec: AudioRecord, trk: AudioTrack) {
+    private fun loop(inp: PipeInput, trk: AudioTrack) {
         val inb = FloatArray(block * 2)
         val outb = FloatArray(block * 2)
         var acc = 0.0; var cnt = 0
         while (running) {
-            var got = 0
-            while (got < inb.size && running) {
-                val r = rec.read(inb, got, inb.size - got, AudioRecord.READ_BLOCKING)
-                if (r <= 0) break
-                got += r
-            }
-            if (!running || got < inb.size) break
+            if (inp.read(inb, inb.size) < inb.size || !running) break
             var blk = 0.0
             for (v in inb) blk += v * v
             acc += blk
@@ -172,7 +181,7 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
             if (!gotSignal && blk / inb.size > 1e-9) { gotSignal = true; onFirstSignal?.invoke() }
             if (cnt >= fs) {
                 inputRms = sqrt(acc / cnt).toFloat(); acc = 0.0; cnt = 0
-                Log.d("ConvEngine", "캡처 RMS %.5f".format(inputRms))
+                Log.d("ConvEngine", "입력 RMS %.5f".format(inputRms))
             }
             spatialBlock(inb)
             val c = conv
@@ -186,7 +195,7 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
                 }
                 if (irMix >= 1f) convOld = null
             }
-            // 시작: 첫 소리가 들어오면 0.3초 동안 키움 (그 사이 원래 소리는 줄어듦 → 두 소리가 겹쳐 커지지 않음)
+            // 시작: 첫 소리가 들어오면 짧게 키움 (딸깍 없게)
             if (outGain < 1f) for (i in 0 until block) {
                 if (gotSignal) outGain = minOf(1f, outGain + outStep)
                 outb[2 * i] *= outGain; outb[2 * i + 1] *= outGain
@@ -198,12 +207,12 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
 
     fun stop() {
         running = false
-        runCatching { record?.stop() }
+        input?.interrupt()
         thread?.join(500)
         thread = null
-        record?.let { runCatching { it.release() } }
+        input?.close()
         track?.let { AppState.ownSessions -= it.audioSessionId; runCatching { it.stop(); it.release() } }
-        record = null; track = null
+        input = null; track = null
         startedExcl = null
     }
 }

@@ -21,7 +21,7 @@ import kotlin.random.Random
 /**
  * 개인화 테스트 소리 재생: 모노 신호를 반복 재생하면서 EQ(필터 목록)를 소프트웨어로 직접 걸어 양쪽으로 냄.
  * (PC 미리 듣기와 같은 소리 — 폰 EQ 엔진의 대역 근사 없이 정확한 필터 응답.) 재생 중엔 AppState.testing 으로
- * 전역 EQ 를 잠깐 꺼서 두 번 걸리지 않게 함. 자기 소리는 컨볼루션 캡처에서도 빠짐.
+ * 전역 EQ 를 잠깐 꺼서 두 번 걸리지 않게 함. 자기 소리는 컨볼루션(Shizuku 도우미)에서도 빠짐.
  */
 class TestPlayer {
     private val fs = 48000

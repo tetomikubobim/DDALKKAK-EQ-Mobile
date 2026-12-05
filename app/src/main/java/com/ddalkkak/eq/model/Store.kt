@@ -111,10 +111,6 @@ class Store(private val ctx: Context) {
         get() = prefs.getFloat("dpFrame2", 20f).let { if (it < 10f) 10f else it }
         set(v) = prefs.edit().putFloat("dpFrame2", v).apply()
 
-    /** 재생 캡처를 막는 앱 (컨볼루션 모드에서 일반 EQ 로 처리). 스포티파이는 처음부터 */
-    var noCaptureApps: Set<String>
-        get() = prefs.getStringSet("noCapture", setOf("com.spotify.music"))!!.toSet()
-        set(v) = prefs.edit().putStringSet("noCapture", v).apply()
 
     /** 앱을 열 때 GitHub 에서 새 버전을 찾아 확인 없이 설치 (안드로이드 12+, 첫 업데이트는 확인 필요) */
     var autoUpdate: Boolean

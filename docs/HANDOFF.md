@@ -56,7 +56,7 @@ PC 앱이 v1.3.0 으로 올라감(크로스피드·리버브 등). 안드로이�
 - `link/LinkClient.kt` 리버브 WAV 받기, `model/Store.kt` reverbFile, `golden.json` 갱신, `SpatialTest`
 
 주의
-- 크로스피드는 좌우를 섞어서 **DynamicsProcessing(EqEngine) 으로 못 함 → 재생 캡처(ConvEngine) 경로에서만** 동작. 캡처 권한·지연 안내 필요
+- 크로스피드는 좌우를 섞어서 **DynamicsProcessing(EqEngine) 으로 못 함 → 컨볼루션(ConvEngine) 경로에서만** 동작. 소리는 Shizuku 도우미(`shell/`)가 AudioPolicy 로 받아 옴 (재생 캡처 방식은 2026-12-06 에 걷어냄)
 - 빌드: `JAVA_HOME=C:/Android/jdk17`, `GRADLE_USER_HOME=C:/Android/gradle-home` (한글 사용자 경로 때문에 테스트 워커 깨짐)
 
 ---
@@ -85,6 +85,17 @@ PC 앱이 v1.3.0 으로 올라감(크로스피드·리버브 등). 안드로이�
 - `Profile.recipe` (저장·묶음 `recipe` 키, PC protocol.md §3.1). 필터를 손으로 고치면 '덮어써져요' 경고
 - 실기 확인함: 검색(151곳 · 46856개) → 받기 → 새 프로필 AutoEQ → 개인화 라운드 → 취향 저음·고음
 - [ ] 남음: 스윕 실기 확인, PC 에서 recipe 묶음 실제로 받아보기, Fr.GRID 와 RoomReverb.GRID(479점) 통일 검토
+
+### F. 컨볼루션을 Shizuku 로 — 완료 (2026-12-06)
+**사용자 결정: 재생 캡처(MediaProjection) 방식은 버리고 Shizuku 만.** 참고: EqualizerAPO-XT `docs/adr/0002-android-port.md`
+- `shell/ShellAudio.kt`: 셸 UID 에서 동적 AudioPolicy (MIX_TYPE_PLAYERS · MEDIA/GAME/UNKNOWN · LOOP_BACK 만 · 우리 UID 제외) → `createAudioRecordSink`
+- `shell/ShellCaptureService.kt`: Shizuku UserService. 바인더 호출은 `clearCallingIdentity` 로 (안 하면 권한 확인이 앱 UID 로 돼서 녹음기 생성 실패)
+- `engine/ShizukuLink.kt` 연결·권한·상태, `ui/ShizukuStatus.kt` 상태 줄 (홈 컨볼루션 · 설정 → 진단)
+- 실기 확인함 (S23, 안드로이드 16): 스포티파이(캡처 막는 앱) 소리 받음, 세션 EQ 떼어짐, 크로스피드 걸림, 몇 분 끊김 없음
+- [ ] **재부팅 뒤 자동 복귀**: 크로스피드를 켜 둔 채 재부팅 → Shizuku 를 켜는 순간 컨볼루션·크로스피드를 알아서 다시 켬
+  (`Shizuku.addBinderReceivedListener` + 마지막 상태 저장. 지금은 앱을 열어 다시 켜야 함)
+- [ ] 블루투스 출력에서 확인, 실제 지연 측정 (예상 약 0.1초)
+- [ ] (아이디어) Shizuku 가 켜져 있으면 DUMP 권한도 앱이 알아서 줌 (`pm grant` 를 도우미에서)
 
 ### D. 기타
 - [ ] 앱 버전 올리기 (`versionName`/`versionCode`), 릴리스 apk

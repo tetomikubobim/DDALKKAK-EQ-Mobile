@@ -68,7 +68,7 @@ object AppState {
     /** 서비스가 붙인 세션 수 (화면 표시용) */
     val sessionCount = MutableStateFlow(0)
     val serviceRunning = MutableStateFlow(false)
-    /** 컨볼루션 모드가 지금 동작 중인지 (캡처 동의를 받아 시작했을 때만) · 캡처 입력 크기 (진단) */
+    /** 컨볼루션이 지금 동작 중인지 (Shizuku 도우미로 소리를 받는 중) */
     val convRunning = MutableStateFlow(false)
     /** 크로스피드 잠깐 끄고 비교 (설정은 그대로, 프리앰프도 그대로라 음량이 맞음) */
     val spatialBypass = MutableStateFlow(false)
@@ -90,8 +90,6 @@ object AppState {
     fun setReverbAmount(v: Double) { _reverbAmount.value = v; store.reverbAmount = v.toFloat() }
     /** 지금 크로스피드(+리버브)가 프리앰프를 얼마나 더 내리는지 (컨볼루션에서만) */
     fun spatialHeadroomDb(): Double = SpatialFx.headroomDb(_spatialOn.value, _reverbOn.value, _reverbAmount.value)
-    private val _noCaptureApps = MutableStateFlow<Set<String>>(emptySet())
-    val noCaptureApps: StateFlow<Set<String>> = _noCaptureApps.asStateFlow()
     val convInputRms = MutableStateFlow(0f)
     /** 세션을 직접 찾는 방법 (진단) */
     val detectMethod = MutableStateFlow("-")
@@ -114,6 +112,7 @@ object AppState {
         app = ctx.applicationContext
         store = Store(app)
         SpatialFx.load(app)
+        ShizukuLink.init(app)
         loadFromStore()
         val am = app.getSystemService(AudioManager::class.java)
         val main = Handler(Looper.getMainLooper())
@@ -152,10 +151,9 @@ object AppState {
         _hideIcon.value = store.hideIcon
         _excludedApps.value = store.excludedApps
         _seenApps.value = store.seenApps
-        _noCaptureApps.value = store.noCaptureApps
         _pairing.value = store.pairing
         _autoUpdate.value = store.autoUpdate
-        _spatialOn.value = false                  // 캡처는 앱을 다시 켜면 끊겨 있으므로 크로스피드도 꺼진 채로 시작
+        _spatialOn.value = false                  // 컨볼루션은 앱을 다시 켜면 끊겨 있으므로 크로스피드도 꺼진 채로 시작
         _theme.value = store.theme
         _reverbOn.value = store.reverbOn
         _reverbAmount.value = store.reverbAmount.toDouble().takeIf { it >= 0 } ?: SpatialFx.defaultAmount
@@ -251,11 +249,6 @@ object AppState {
     fun setAppExcluded(pkg: String, excluded: Boolean) {
         _excludedApps.value = if (excluded) _excludedApps.value + pkg else _excludedApps.value - pkg
         store.excludedApps = _excludedApps.value
-    }
-
-    fun markNoCapture(pkg: String, no: Boolean) {
-        _noCaptureApps.value = if (no) _noCaptureApps.value + pkg else _noCaptureApps.value - pkg
-        store.noCaptureApps = _noCaptureApps.value
     }
 
     fun forgetApp(pkg: String) {
