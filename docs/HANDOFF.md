@@ -92,8 +92,16 @@ PC 앱이 v1.3.0 으로 올라감(크로스피드·리버브 등). 안드로이�
 - `shell/ShellCaptureService.kt`: Shizuku UserService. 바인더 호출은 `clearCallingIdentity` 로 (안 하면 권한 확인이 앱 UID 로 돼서 녹음기 생성 실패)
 - `engine/ShizukuLink.kt` 연결·권한·상태, `ui/ShizukuStatus.kt` 상태 줄 (홈 컨볼루션 · 설정 → 진단)
 - 실기 확인함 (S23, 안드로이드 16): 스포티파이(캡처 막는 앱) 소리 받음, 세션 EQ 떼어짐, 크로스피드 걸림, 몇 분 끊김 없음
-- [ ] **재부팅 뒤 자동 복귀**: 크로스피드를 켜 둔 채 재부팅 → Shizuku 를 켜는 순간 컨볼루션·크로스피드를 알아서 다시 켬
-  (`Shizuku.addBinderReceivedListener` + 마지막 상태 저장. 지금은 앱을 열어 다시 켜야 함)
+- [x] **이어서 켜기**: 컨볼루션 모드에서 켜 두었다가 끊기면(재부팅 · Shizuku 꺼짐 · 자동으로 쉼) Shizuku 가 다시 준비되는 순간
+  컨볼루션(+크로스피드였으면 크로스피드도) 다시 시작 (`Store.convWanted` · `convSpatial`, EqService 가 ShizukuLink.status 를 봄).
+  다른 모드로 바꾸면 지움. **실기 남음: 실제 재부팅** (adb 로 Shizuku 를 끄는 건 막혀서 못 해 봄)
+- [x] **리미터** (`dsp/Limiter.kt`): 컨볼루션 끝, 2ms 미리 보기 · -1 dBFS · 80ms 복귀 · 좌우 함께, 줄일 일 없으면 샘플 그대로.
+  크로스피드 headroom 만큼 프리앰프를 내리던 것을 없앰 (켜도 음량이 안 줄어듦). PC 는 EqualizerAPO 에 리미터가 없어서 그대로 내림
+- [x] **머리 크기 맞춤** (PC 먼저): 너비(반대쪽 귀 지연 ±2 샘플@48k) × 좌우(반대쪽 귀 크기 ±3dB, 1.5dB 씩) 24개를 PC 가 미리 만듦
+  (`tools/make_spatial_heads.py`, center 는 기본 것 + 보정 PK ≤4개로 가운데 소리 그대로). 폰은 `spatial_builtin.json` 의 `heads`,
+  홈 크로스피드 카드 '머리 크기' → 듣고 맞추기(`engine/HeadTest.kt`: 가운데 소리로 좌우 → 왼쪽 소리로 너비, 1번/2번/차이 없음) · 직접 고르기.
+  모델을 바꾸면 ConvEngine 이 80ms 크로스페이드. 테스트 소리는 TestPlayer 가 크로스피드를 직접 걸어서 냄 (우리 UID 는 Shizuku 가 안 가져감)
+- 뺀 것 (사용자 결정): 라우드니스(등청감) 보정, 귀 공진 다이나믹 EQ
 - [ ] 블루투스 출력에서 확인, 실제 지연 측정 (예상 약 0.1초)
 - [ ] (아이디어) Shizuku 가 켜져 있으면 DUMP 권한도 앱이 알아서 줌 (`pm grant` 를 도우미에서)
 

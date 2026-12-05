@@ -63,10 +63,12 @@ fun SpatialCard() {
                 colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
         }
         if (spatialOn && reverbOn) AmountSlider()
+        if (spatialOn) { VSpace(6); HeadSettings() }
         VSpace(6)
         More {
             Hint("5128 머리 측정 HRTF 로 만든 크로스피드예요. 헤드폰 측정·EQ 와 상관없는 고정 필터라 어떤 프로필에서든 똑같이 걸려요. " +
-                "켜도 가운데 소리의 음색·크기는 그대로예요. 리버브는 작은 방의 짧은 울림이에요 (켜도 음색은 그대로 맞춤). " +
+                "켜도 가운데 소리의 음색·크기는 그대로예요. 머리 크기를 맞추면 좌우 소리가 귀에 붙거나 너무 퍼지지 않게 고를 수 있어요. " +
+                "섞여서 커지는 소리는 끝의 리미터가 넘칠 때만 살짝 줄여요 (음량을 미리 내리지 않음). 리버브는 작은 방의 짧은 울림이에요 (켜도 음색은 그대로 맞춤). " +
                 "좌우 소리를 섞어야 해서 컨볼루션 모드에서만 걸려요.")
         }
         if (convMsg.isNotEmpty()) { Hint(convMsg, C.Red); ShizukuStatus() }
@@ -80,7 +82,7 @@ fun SpatialCard() {
                 Text(listOf(
                     "크로스피드는 좌우 소리를 섞어야 해서 컨볼루션 모드에서만 걸려요. 안드로이드의 일반 EQ(앱 세션 · 전역)는 채널마다 따로만 처리해서 좌우를 섞을 수 없어요.",
                     "",
-                    "· Shizuku 앱이 켜져 있어야 해요 (처음 한 번 권한 허용, 재부팅하면 Shizuku 에서 '시작'을 다시)",
+                    "· Shizuku 앱이 켜져 있어야 해요 (처음 한 번 권한 허용, 재부팅하면 Shizuku 에서 '시작'을 다시 — 그러면 컨볼루션·크로스피드가 이어서 켜져요)",
                     "· 소리가 약 0.1초 늦게 나와요 (영상은 살짝 어긋날 수 있어요)",
                 ).joinToString("\n"), fontSize = 14.sp)
             },

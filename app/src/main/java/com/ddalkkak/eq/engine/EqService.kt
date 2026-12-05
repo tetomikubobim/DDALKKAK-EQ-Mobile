@@ -147,8 +147,20 @@ class EqService : Service() {
             combine(AppState.excludedApps, AppState.processing) { _, _ -> Unit }.collect { reconcile() }
         }
         scope.launch {
-            // 자동으로 쉬면 컨볼루션도 멈춤 (원래 소리 그대로)
+            // 자동으로 쉬면 컨볼루션도 멈춤 (원래 소리 그대로) — 다시 쉬지 않게 되면 이어서
             AppState.autoPaused.collect { if (it && conv != null) stopConv() }
+        }
+        scope.launch {
+            // 이어서 켜기: 컨볼루션 모드에서 켜 두었는데 끊긴 경우(재부팅·Shizuku 꺼짐·자동으로 쉼)
+            // Shizuku 가 다시 준비되면 컨볼루션(+크로스피드)을 다시 시작
+            combine(ShizukuLink.status, AppState.autoPaused, AppState.attachMode) { st, paused, m ->
+                st == ShizukuLink.Status.READY && !paused && m == "conv"
+            }.distinctUntilChanged().collect { ok ->
+                if (ok && conv == null && !convStarting && AppState.store.convWanted) {
+                    AppState.logSession("(컨볼루션)", 0, "열림", "이어서 시작")
+                    startConv(resume = true)
+                }
+            }
         }
         scope.launch {
             // 취향 고르기 중이면 후보(preview)를 지금 프로필 대신. 개인화 테스트 중(testing)이면 끔 (테스트 소리에 EQ 를 직접 걸어서)
@@ -168,14 +180,13 @@ class EqService : Service() {
             AppState.convRunning.collect { synchronized(this@EqService) { reconcile() } }
         }
         scope.launch {
-            // 컨볼루션 IR: 프로필·비교 상태·크로스피드 프리앰프가 바뀌면 다시 만듦
+            // 컨볼루션 IR: 프로필·비교 상태가 바뀌면 다시 만듦
             combine(AppState.current(), AppState.compare, AppState.bypass, AppState.convRunning) { prof, cmp, byp, on ->
                 if (on) Triple(prof, cmp, byp) else null
-            }.combine(spatialHeadroom()) { a, hr -> a?.let { it to hr } }.distinctUntilChanged().collect { a ->
+            }.distinctUntilChanged().collect { t ->
                 val c = conv ?: return@collect
-                val (t, hr) = a ?: return@collect
-                val p = t.first ?: return@collect
-                val ir = convIr(p, t.second, t.third, hr)
+                val p = (t ?: return@collect).first ?: return@collect
+                val ir = convIr(p, t.second, t.third)
                 // 같은 IR 이면 그대로 (리버브 양만 바꿨을 때 등 — 새로 만들면 컨볼루션 기록이 지워져 딸깍 소리)
                 val last = lastIr
                 if (c === lastIrConv && last != null && last.size == ir.size && last.indices.all { last[it].contentEquals(ir[it]) }) return@collect
@@ -221,7 +232,7 @@ class EqService : Service() {
         if (m == mode) return
         val prev = mode
         mode = m
-        if (m != "conv") stopConv()
+        if (m != "conv") { stopConv(); AppState.store.convWanted = false }
         val perApp = m == "session" || m == "conv"
         if (!perApp) { watcher?.stop(); watcher = null }
         if (perApp && watcher == null) {
@@ -281,12 +292,12 @@ class EqService : Service() {
         runCatching { packageManager.getPackageUid(it, 0) }.getOrNull()
     }
 
-    private fun spatialSetting() = combine(AppState.spatialOn, AppState.reverbOn, AppState.reverbAmount) { on, rv, amt -> Triple(on, rv, amt) }
-    private fun spatialHeadroom() = spatialSetting().map { (on, rv, amt) -> SpatialFx.headroomDb(on, rv, amt) }
+    private fun spatialSetting() = combine(AppState.spatialOn, AppState.reverbOn, AppState.reverbAmount, AppState.head) { on, rv, amt, hd ->
+        listOf(on, rv, amt, hd) }
 
     /** 크로스피드·리버브 (내장 모델, 앱 설정). off: 원음 비교 중 · 크로스피드 끄고 비교 중 */
     private fun applySpatial(c: ConvEngine, off: Boolean) {
-        val m = SpatialFx.model
+        val m = AppState.head.value.let { (w, s) -> SpatialFx.model(w, s) }
         if (m == null || off || !AppState.spatialOn.value) { c.setSpatial(null); return }
         val amt = AppState.reverbAmount.value
         val rv = if (SpatialFx.reverbActive(AppState.reverbOn.value, amt)) runCatching { SpatialFx.reverbIrs(amt) }.getOrNull() else null
@@ -294,11 +305,9 @@ class EqService : Service() {
     }
 
     /** 컨볼루션 IR: PEQ + 좌우 + 프리앰프 (비교 모드면 음량 맞춤 게인, 원음 쪽은 델타 IR).
-     *  크로스피드(+리버브)를 쓰면 그게 더할 수 있는 만큼(headroom) 프리앰프를 더 내림 */
-    private fun convIr(p: com.ddalkkak.eq.model.Profile, compare: Boolean, bypass: Boolean,
-                       spatialHeadroomDb: Double = AppState.spatialHeadroomDb()): List<FloatArray> {
-        // 크로스피드를 쓰면 프리앰프를 더 내림 → 꺼짐 비교 음량도 그 프리앰프 기준으로
-        val pre = p.preamp - spatialHeadroomDb
+     *  크로스피드(+리버브)가 더해서 넘치는 건 ConvEngine 끝의 리미터가 맡음 (프리앰프를 미리 더 내리지 않음 → 음량 그대로) */
+    private fun convIr(p: com.ddalkkak.eq.model.Profile, compare: Boolean, bypass: Boolean): List<FloatArray> {
+        val pre = p.preamp
         val off = if (compare) com.ddalkkak.eq.dsp.Eq.compareGains(com.ddalkkak.eq.dsp.Eq.loudnessOffsetDb(p.filters, pre, p.channels()))
             else 0.0 to 0.0
         if (compare && bypass) {
@@ -307,7 +316,7 @@ class EqService : Service() {
         }
         val fir = AppState.fir(p) ?: return com.ddalkkak.eq.dsp.Convolver.irFor(p.filters, pre + off.first, p.channels())
         // 사용자 FIR: (PEQ + 좌우 + 프리앰프 IR) * FIR, 또는 FIR 만이면 (좌우 IR) * FIR
-        val base = if (p.firOnly) com.ddalkkak.eq.dsp.Convolver.irFor(emptyList(), off.first - spatialHeadroomDb, p.channels())
+        val base = if (p.firOnly) com.ddalkkak.eq.dsp.Convolver.irFor(emptyList(), off.first, p.channels())
             else com.ddalkkak.eq.dsp.Convolver.irFor(p.filters, pre + off.first, p.channels())
         val g = Math.pow(10.0, p.firGainDb / 20).toFloat()
         return base.mapIndexed { c, h ->
@@ -317,14 +326,19 @@ class EqService : Service() {
     }
 
     /** 컨볼루션 시작: Shizuku 도우미를 띄워 재생 소리를 받음 */
-    private fun startConv() {
-        android.util.Log.i("EqService", "컨볼루션 시작 요청")
+    @Volatile private var convStarting = false
+
+    /** resume: 끊겼던 걸 이어서 켜는 중 (크로스피드도 켜져 있었으면 다시 켬) */
+    private fun startConv(resume: Boolean = false) {
+        android.util.Log.i("EqService", "컨볼루션 시작 요청" + if (resume) " (이어서)" else "")
+        convStarting = true
         scope.launch {
             val h = try {
                 kotlinx.coroutines.withContext(Dispatchers.Main) { ShizukuLink.helper(this@EqService) }
             } catch (e: Exception) {
                 android.util.Log.e("EqService", "Shizuku 도우미 연결 실패", e)
                 AppState.logSession("(컨볼루션)", 0, "열림", "Shizuku 연결 실패: ${e.message}")
+                convStarting = false
                 return@launch
             }
             synchronized(this@EqService) {
@@ -348,11 +362,15 @@ class EqService : Service() {
                     c.start(excludedUids())
                     conv = c
                     AppState.convRunning.value = true
+                    AppState.store.convWanted = true
+                    if (resume && AppState.store.convSpatial) AppState.setSpatialOn(true)
                     AppState.logSession("(컨볼루션)", 0, "열림", "시작")
                 } catch (e: Exception) {
                     android.util.Log.e("EqService", "컨볼루션 시작 실패", e)
                     AppState.logSession("(컨볼루션)", 0, "열림", "시작 실패: ${e.message}")
                     stopConv()
+                } finally {
+                    convStarting = false
                 }
             }
         }
@@ -362,10 +380,13 @@ class EqService : Service() {
     private fun stopConv(restarting: Boolean = false) {
         // 원래 출력으로 돌아가기 전에 EQ 부터 다시 붙임 (EQ 빠진 큰 소리가 새지 않게)
         handed = false
+        val wasRunning = conv != null
         AppState.convRunning.value = false
         if (conv != null) reconcile()
         conv?.stop(); conv = null
         if (!restarting) ShizukuLink.release(this)
+        // 크로스피드가 켜져 있었는지 기억 (이어서 켤 때 다시 켬). 컨볼루션 모드를 떠나면 convWanted 를 지움
+        if (!restarting && wasRunning) AppState.store.convSpatial = AppState.spatialOn.value
         if (!restarting) AppState.setSpatialOn(false)   // 컨볼루션이 끊기면 크로스피드도 끔 (켜진 채 안 걸리는 상태가 없게)
         AppState.spatialBypass.value = false
     }

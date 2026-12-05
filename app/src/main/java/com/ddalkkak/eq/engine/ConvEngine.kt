@@ -18,7 +18,8 @@ import kotlin.math.sqrt
  * (48 kHz 스테레오 16비트). 캡처 동의가 필요 없고 캡처를 막은 앱(스포티파이 등)도 잡힘.
  * 원래 소리는 출력으로 안 나가서 음소거도 필요 없음.
  * - 제외한 앱·우리 앱은 도우미가 안 가져감 → 원래대로 들림
- * - HRTF 크로스피드(IIR, 좌우 섞기)·리버브(FIR)는 컨볼루션 앞에서: 입력 → 크로스피드 (+ 리버브) → IR(PEQ·좌우·프리앰프) → 재생
+ * - HRTF 크로스피드(IIR, 좌우 섞기)·리버브(FIR)는 컨볼루션 앞에서: 입력 → 크로스피드 (+ 리버브) → IR(PEQ·좌우·프리앰프) → 리미터 → 재생
+ * - 크로스피드가 더하는 만큼 프리앰프를 미리 내리지 않고, 넘칠 때만 리미터(2ms 미리 보기, -1 dBFS)가 줄임
  */
 class ConvEngine(private val ctx: Context, private val shell: IShellCapture) {
     /** 도우미 파이프 (16비트 → float) */
@@ -83,6 +84,10 @@ class ConvEngine(private val ctx: Context, private val shell: IShellCapture) {
     private var reverbKey: Any? = null
     // 오디오 스레드만
     private var spCur: SpatialIir? = null
+    private var spOld: SpatialIir? = null      // 머리 크기를 바꾸기 전 모델 (줄이면서 끝냄)
+    private var spX = 1f                       // 0 = spOld, 1 = spCur
+    private val wetOld = FloatArray(block * 2)
+    private val limiter = com.ddalkkak.eq.dsp.Limiter(fs)
     private var mix = 0f                     // 0 = 원래(크로스피드 전), 1 = 크로스피드
     private var rvCur: com.ddalkkak.eq.dsp.Reverb? = null
     private var rvGain = 0f
@@ -107,7 +112,12 @@ class ConvEngine(private val ctx: Context, private val shell: IShellCapture) {
     /** 크로스피드(+리버브)를 inb 에 제자리로 */
     private fun spatialBlock(inb: FloatArray) {
         val want = spWant
-        if (want !== spCur) spCur = want
+        if (want !== spCur) {
+            // 모델이 바뀜 (머리 크기): 소리가 나는 중이면 예전 모델에서 80ms 동안 넘어감 (필터 상태가 달라 툭 튀지 않게)
+            spOld = if (spCur != null && mix > 0f) spCur else null
+            spX = if (spOld != null) 0f else 1f
+            spCur = want
+        }
         val sp = spCur ?: return
         val rw = rvWant
         if (rw !== rvCur) {
@@ -117,9 +127,17 @@ class ConvEngine(private val ctx: Context, private val shell: IShellCapture) {
         }
         val tgt = if (spOn) 1f else 0f
         if (mix <= 0f && tgt <= 0f) return
-        if (mix <= 0f) { rvCur?.reset(); rvGain = 0f; rvOld = null }          // 다시 켤 때 예전 꼬리 없이
+        if (mix <= 0f) { rvCur?.reset(); rvGain = 0f; rvOld = null; spOld = null; spX = 1f }   // 다시 켤 때 예전 꼬리 없이
         inb.copyInto(dry)
         sp.process(dry, wet)
+        spOld?.let { o ->
+            o.process(dry, wetOld)
+            for (i in 0 until block) {
+                spX = minOf(1f, spX + fadeStep)
+                for (k in 2 * i..2 * i + 1) wet[k] = wetOld[k] + (wet[k] - wetOld[k]) * spX
+            }
+            if (spX >= 1f) spOld = null
+        }
         rvCur?.let { r ->
             val y = r.process(dry)
             for (i in 0 until block) {
@@ -200,7 +218,8 @@ class ConvEngine(private val ctx: Context, private val shell: IShellCapture) {
                 if (gotSignal) outGain = minOf(1f, outGain + outStep)
                 outb[2 * i] *= outGain; outb[2 * i + 1] *= outGain
             }
-            for (i in outb.indices) outb[i] = outb[i].coerceIn(-1f, 1f)       // 혹시 넘어도 찢어지지 않게
+            limiter.process(outb, block)                                       // 크로스피드 등으로 넘칠 때만 줄임
+            for (i in outb.indices) outb[i] = outb[i].coerceIn(-1f, 1f)
             trk.write(outb, 0, outb.size, AudioTrack.WRITE_BLOCKING)
         }
     }

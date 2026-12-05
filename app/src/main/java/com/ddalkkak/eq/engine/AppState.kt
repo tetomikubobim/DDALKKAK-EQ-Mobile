@@ -79,6 +79,13 @@ object AppState {
     val reverbOn: StateFlow<Boolean> = _reverbOn.asStateFlow()
     private val _reverbAmount = MutableStateFlow(50.0)
     val reverbAmount: StateFlow<Double> = _reverbAmount.asStateFlow()
+    /** 크로스피드 머리 크기 (너비, 좌우) -2~2 */
+    private val _head = MutableStateFlow(0 to 0)
+    val head: StateFlow<Pair<Int, Int>> = _head.asStateFlow()
+    fun setHead(width: Int, shadow: Int) {
+        val v = width.coerceIn(-2, 2) to shadow.coerceIn(-2, 2)
+        _head.value = v; store.headWidth = v.first; store.headShadow = v.second
+    }
 
     /** 화면 테마: system(폰 설정 따라) | light | dark */
     private val _theme = MutableStateFlow("system")
@@ -88,8 +95,6 @@ object AppState {
     fun setSpatialOn(on: Boolean) { spatialBypass.value = false; _spatialOn.value = on; store.spatialOn = on }
     fun setReverbOn(on: Boolean) { _reverbOn.value = on; store.reverbOn = on }
     fun setReverbAmount(v: Double) { _reverbAmount.value = v; store.reverbAmount = v.toFloat() }
-    /** 지금 크로스피드(+리버브)가 프리앰프를 얼마나 더 내리는지 (컨볼루션에서만) */
-    fun spatialHeadroomDb(): Double = SpatialFx.headroomDb(_spatialOn.value, _reverbOn.value, _reverbAmount.value)
     val convInputRms = MutableStateFlow(0f)
     /** 세션을 직접 찾는 방법 (진단) */
     val detectMethod = MutableStateFlow("-")
@@ -156,6 +161,7 @@ object AppState {
         _spatialOn.value = false                  // 컨볼루션은 앱을 다시 켜면 끊겨 있으므로 크로스피드도 꺼진 채로 시작
         _theme.value = store.theme
         _reverbOn.value = store.reverbOn
+        _head.value = store.headWidth.coerceIn(-2, 2) to store.headShadow.coerceIn(-2, 2)
         _reverbAmount.value = store.reverbAmount.toDouble().takeIf { it >= 0 } ?: SpatialFx.defaultAmount
     }
 

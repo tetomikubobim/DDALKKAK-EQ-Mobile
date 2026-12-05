@@ -31,6 +31,8 @@ class TestPlayer {
     private var track: AudioTrack? = null
 
     private var src: FloatArray = FloatArray(0)
+    private var stereo = false                 // src 가 좌우 섞인 스테레오 (크로스피드 머리 크기 테스트)
+    private var stateR = Array(0) { DoubleArray(4) }
     private var srcKey: String? = null
     private var pos = 0
     private var lead = 0                       // 새 소리 앞의 쉼 (샘플)
@@ -55,17 +57,28 @@ class TestPlayer {
     fun setSource(key: String, x: FloatArray, restart: Boolean = true, leadS: Double = 0.0, loop: Boolean = true) {
         synchronized(lock) {
             if (!restart && key == srcKey) return
-            src = x; srcKey = key; pos = 0; this.loop = loop; tone = null
+            src = x; srcKey = key; pos = 0; this.loop = loop; tone = null; stereo = false
             lead = (leadS * fs).toInt()
             for (s in state) s.fill(0.0)
             srcStartFrame = written + lead
         }
     }
 
+    /** 스테레오 소리 (좌우 섞인 배열, 크로스피드까지 미리 걸어 둔 것). EQ 는 좌우에 따로 걸림 */
+    fun setStereoSource(key: String, x: FloatArray, restart: Boolean = true) {
+        synchronized(lock) {
+            if (!restart && key == srcKey) return
+            src = x; srcKey = key; pos = 0; loop = true; tone = null; lead = 0; stereo = true
+            for (s in state) s.fill(0.0)
+            for (s in stateR) s.fill(0.0)
+            srcStartFrame = written
+        }
+    }
+
     /** 톤 제너레이터를 소리로. 주파수는 tone.freq 로 바로 (끊김 없이 따라감) */
     fun setTone(t: Tone) {
         synchronized(lock) {
-            tone = t; src = FloatArray(0); srcKey = null; pos = 0; lead = 0
+            tone = t; src = FloatArray(0); srcKey = null; pos = 0; lead = 0; stereo = false
             for (s in state) s.fill(0.0)
         }
     }
@@ -74,7 +87,7 @@ class TestPlayer {
     fun setFilters(filters: List<Filter>, gainDb: Double = 0.0) {
         val c = filters.filter { it.active }.map { Biquad.coeffs(it, fs.toDouble()) }
         synchronized(lock) {
-            if (c.size != coeffs.size) state = Array(c.size) { DoubleArray(4) }
+            if (c.size != coeffs.size) { state = Array(c.size) { DoubleArray(4) }; stateR = Array(c.size) { DoubleArray(4) } }
             coeffs = c
             gain = 10.0.pow(gainDb / 20)
         }
@@ -114,7 +127,23 @@ class TestPlayer {
         val buf = FloatArray(n * 2)
         while (running) {
             synchronized(lock) {
-                for (i in 0 until n) {
+                if (stereo) for (i in 0 until n) {
+                    if (pos >= src.size) pos = 0
+                    var l = src[pos].toDouble(); var r = src[pos + 1].toDouble(); pos += 2
+                    for ((k, c) in coeffs.withIndex()) {
+                        val z = state[k]
+                        val y = c[0] * l + z[0]
+                        z[0] = c[1] * l - c[3] * y + z[1]
+                        z[1] = c[2] * l - c[4] * y
+                        l = y
+                        val w = stateR[k]
+                        val v = c[0] * r + w[0]
+                        w[0] = c[1] * r - c[3] * v + w[1]
+                        w[1] = c[2] * r - c[4] * v
+                        r = v
+                    }
+                    buf[2 * i] = (l * gain).toFloat().coerceIn(-1f, 1f); buf[2 * i + 1] = (r * gain).toFloat().coerceIn(-1f, 1f)
+                } else for (i in 0 until n) {
                     var x = 0.0
                     val tn = tone
                     if (tn != null) x = tn.next()

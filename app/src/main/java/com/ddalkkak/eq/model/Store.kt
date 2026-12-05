@@ -33,6 +33,20 @@ class Store(private val ctx: Context) {
     var spatialOn: Boolean
         get() = prefs.getBoolean("spatialOn", false)
         set(v) = prefs.edit().putBoolean("spatialOn", v).apply()
+    /** 크로스피드 머리 크기: 너비 · 좌우 (-2~2) */
+    var headWidth: Int
+        get() = prefs.getInt("headWidth", 0)
+        set(v) = prefs.edit().putInt("headWidth", v).apply()
+    var headShadow: Int
+        get() = prefs.getInt("headShadow", 0)
+        set(v) = prefs.edit().putInt("headShadow", v).apply()
+    /** 재부팅 등으로 Shizuku 가 꺼지기 전 컨볼루션·크로스피드가 켜져 있었는지 (Shizuku 가 다시 켜지면 이어서) */
+    var convWanted: Boolean
+        get() = prefs.getBoolean("convWanted", false)
+        set(v) = prefs.edit().putBoolean("convWanted", v).apply()
+    var convSpatial: Boolean
+        get() = prefs.getBoolean("convSpatial", false)
+        set(v) = prefs.edit().putBoolean("convSpatial", v).apply()
     var reverbOn: Boolean
         get() = prefs.getBoolean("reverbOn", false)
         set(v) = prefs.edit().putBoolean("reverbOn", v).apply()
