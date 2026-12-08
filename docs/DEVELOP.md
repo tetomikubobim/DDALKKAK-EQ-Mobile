@@ -26,14 +26,7 @@ gradlew testDebugUnitTest      # PC 와 같은 계산인지 (app/src/test/resour
 dsp/     Biquad(RBJ) · Eq(프리앰프·비교 음량) · Balance(좌우 피팅)   ← PC 와 같은 식
 model/   Profile(PC 묶음 → 프로필) · Store(파일·설정) · Backup(zip 백업·복원)
 link/    LinkClient (QR 파싱 · UDP 찾기 · HTTP 받기)
-engine/  EqEngine(DynamicsProcessing) · EqService(포그라운드) · AppState · NoisePlayer(좌우 밸런스 노이즈) · ConvEngine(컨볼루션) · ShizukuLink(Shizuku 연결) · Updater(GitHub 릴리스)
-shell/   셸 UID(Shizuku 도우미)에서만 도는 코드: ShellAudio(AudioPolicy 등록·녹음) · ShellCaptureService · ShellMain(adb 시험용)
+engine/  EqEngine(DynamicsProcessing) · EqService(포그라운드) · AppState · NoisePlayer(좌우 밸런스 노이즈) · Updater(GitHub 릴리스)
 ui/      Compose 화면 (EQ · 프로필 · 설정(PC 연결 · 백업 · 업데이트) · 좌우 밸런스)
-```
-Shizuku 없이 셸에서 바로 시험 (정책 등록 + n초 녹음 크기 출력, 그동안 음악은 안 들림):
-```
-gradlew assembleDebug
-adb push app/build/outputs/apk/debug/app-debug.apk /data/local/tmp/eq.apk
-adb shell CLASSPATH=/data/local/tmp/eq.apk app_process / com.ddalkkak.eq.shell.ShellMain 10
 ```
 연동 형식·계산 약속: PC 저장소 `docs/mobile/protocol.md`

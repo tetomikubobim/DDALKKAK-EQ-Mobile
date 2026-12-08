@@ -56,7 +56,7 @@ PC 앱이 v1.3.0 으로 올라감(크로스피드·리버브 등). 안드로이�
 - `link/LinkClient.kt` 리버브 WAV 받기, `model/Store.kt` reverbFile, `golden.json` 갱신, `SpatialTest`
 
 주의
-- 크로스피드는 좌우를 섞어서 **DynamicsProcessing(EqEngine) 으로 못 함 → 컨볼루션(ConvEngine) 경로에서만** 동작. 소리는 Shizuku 도우미(`shell/`)가 AudioPolicy 로 받아 옴 (재생 캡처 방식은 2026-12-06 에 걷어냄)
+- 크로스피드는 좌우를 섞어서 **DynamicsProcessing(EqEngine) 으로 못 함 → 컨볼루션(ConvEngine) 경로에서만** 동작. 소리는 재생 캡처(MediaProjection)로 받음 (Shizuku 방식은 2026-12-09 롤백)
 - 빌드: `JAVA_HOME=C:/Android/jdk17`, `GRADLE_USER_HOME=C:/Android/gradle-home` (한글 사용자 경로 때문에 테스트 워커 깨짐)
 
 ---
@@ -86,26 +86,16 @@ PC 앱이 v1.3.0 으로 올라감(크로스피드·리버브 등). 안드로이�
 - 실기 확인함: 검색(151곳 · 46856개) → 받기 → 새 프로필 AutoEQ → 개인화 라운드 → 취향 저음·고음
 - [ ] 남음: 스윕 실기 확인, PC 에서 recipe 묶음 실제로 받아보기, Fr.GRID 와 RoomReverb.GRID(479점) 통일 검토
 
-### F. 컨볼루션을 Shizuku 로 — 완료 (2026-12-06)
-**사용자 결정: 재생 캡처(MediaProjection) 방식은 버리고 Shizuku 만.** 참고: EqualizerAPO-XT `docs/adr/0002-android-port.md`
-- `shell/ShellAudio.kt`: 셸 UID 에서 동적 AudioPolicy (MIX_TYPE_PLAYERS · MEDIA/GAME/UNKNOWN · LOOP_BACK 만 · 우리 UID 제외) → `createAudioRecordSink`
-- `shell/ShellCaptureService.kt`: Shizuku UserService. 바인더 호출은 `clearCallingIdentity` 로 (안 하면 권한 확인이 앱 UID 로 돼서 녹음기 생성 실패)
-- `engine/ShizukuLink.kt` 연결·권한·상태, `ui/ShizukuStatus.kt` 상태 줄 (홈 컨볼루션 · 설정 → 진단)
-- 실기 확인함 (S23, 안드로이드 16): 스포티파이(캡처 막는 앱) 소리 받음, 세션 EQ 떼어짐, 크로스피드 걸림, 몇 분 끊김 없음
-- [x] **이어서 켜기**: 컨볼루션 모드에서 켜 두었다가 끊기면(재부팅 · Shizuku 꺼짐 · 자동으로 쉼) Shizuku 가 다시 준비되는 순간
-  컨볼루션(+크로스피드였으면 크로스피드도) 다시 시작 (`Store.convWanted` · `convSpatial`, EqService 가 ShizukuLink.status 를 봄).
-  다른 모드로 바꾸면 지움. **실기 남음: 실제 재부팅** (adb 로 Shizuku 를 끄는 건 막혀서 못 해 봄)
-- [x] **리미터** (`dsp/Limiter.kt`): 컨볼루션 끝, 2ms 미리 보기 · -1 dBFS · 80ms 복귀 · 좌우 함께, 줄일 일 없으면 샘플 그대로.
-  크로스피드 headroom 만큼 프리앰프를 내리던 것을 없앰 (켜도 음량이 안 줄어듦). PC 는 EqualizerAPO 에 리미터가 없어서 그대로 내림
-- [x] **머리 크기 맞춤** (PC 먼저): 너비(반대쪽 귀 지연 ±2 샘플@48k) × 좌우(반대쪽 귀 크기 ±3dB, 1.5dB 씩) 24개를 PC 가 미리 만듦
-  (`tools/make_spatial_heads.py`, center 는 기본 것 + 보정 PK ≤4개로 가운데 소리 그대로). 폰은 `spatial_builtin.json` 의 `heads`,
-  홈 크로스피드 카드 '머리 크기' → 듣고 맞추기(`engine/HeadTest.kt`: 가운데 소리로 좌우 → 왼쪽 소리로 너비, 1번/2번/차이 없음) · 직접 고르기.
-  모델을 바꾸면 ConvEngine 이 80ms 크로스페이드. 테스트 소리는 TestPlayer 가 크로스피드를 직접 걸어서 냄 (우리 UID 는 Shizuku 가 안 가져감)
-- 뺀 것 (사용자 결정): 라우드니스(등청감) 보정, 귀 공진 다이나믹 EQ
+### F. Shizuku · 머리 크기 맞춤 — 롤백 (2026-12-09, v1.2.1)
+- 2026-12-06 에 컨볼루션을 Shizuku(AudioPolicy)로 바꾸고 크로스피드 머리 크기 맞춤(24개 모델)을 넣었으나,
+  **실사용 후 사용자 결정으로 되돌림**: Shizuku 는 화면이 꺼지면 바로 초기화돼서 재생 캡처보다 불편, 머리 크기는 체감 차이 없음.
+  → 컨볼루션은 다시 재생 캡처(MediaProjection) 방식. `shell/`, `ShizukuLink`, `HeadTest`, `HeadFit`, `spatial_builtin.json` 의 `heads` 삭제
+- 남긴 것: **리미터** (`dsp/Limiter.kt`, ConvEngine 끝: 2ms 미리 보기 · -1 dBFS · 넘칠 때만) → 크로스피드 headroom 만큼 프리앰프를 내리지 않음.
+  **크로스피드 극저역 수정** (PC 모델 · golden 반영)
+- PC 저장소의 머리 크기 코드(`tools/make_spatial_heads.py` 등)는 그대로 둠 (정리할지 미정)
 - [ ] 블루투스 출력에서 확인, 실제 지연 측정 (예상 약 0.1초)
-- [ ] (아이디어) Shizuku 가 켜져 있으면 DUMP 권한도 앱이 알아서 줌 (`pm grant` 를 도우미에서)
 
 ### D. 기타
-- [ ] 앱 버전 올리기 (`versionName`/`versionCode`), 릴리스 apk
+- [x] v1.2.1 (롤백 + 리미터 + 극저역), 릴리스 apk
 - [ ] README/GUIDE 에 크로스피드·리버브 설명 (PC Short_Guide 9번 문구 참고: "HRTF 크로스피드를 통한 스피커 모사(기존 DSP들과 달리 음색 변경은 최소화)")
 - 크로스피드 필터 **단독 내보내기는 하지 않음** (PC·폰 모두)

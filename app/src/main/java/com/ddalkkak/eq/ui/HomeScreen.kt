@@ -130,22 +130,19 @@ private fun ApplyModeCard(enabled: Boolean, mode: String, sessions: Int) {
             }
             "global" -> Hint("모든 소리에 한 번에 걸어요. 기기에 따라 안 될 수 있어요.")
             else -> {
-                Hint("재생 소리를 Shizuku 로 받아 PEQ 를 그대로 걸어요. PC 와 똑같은 소리, 약 0.1초 지연. 크로스피드 · 리버브는 이 모드에서만 걸려요 (좌우를 섞어야 해서).")
+                Hint("재생 소리를 캡처해 PEQ 를 그대로 걸어요. PC 와 똑같은 소리, 약 0.1초 지연. 크로스피드 · 리버브는 이 모드에서만 걸려요 (좌우를 섞어야 해서).")
                 More("주의할 점") {
                     Hint(listOf(
-                        "· Shizuku 앱이 켜져 있어야 해요 (재부팅하면 Shizuku 에서 '시작'을 다시 눌러야 해요)",
-                        "· 스포티파이처럼 캡처를 막는 앱도 걸려요",
-                        "· Shizuku 가 꺼지면 재생이 잠깐 멈추고 일반 EQ 로 돌아가요",
-                        "· 켜고 끌 때 소리가 아주 잠깐 끊겨요 (소리 경로가 바뀌는 순간)",
-                        "· 출력 기기를 직접 고르는 앱(USB DAC 전용 플레이어 등)은 안 걸려요",
+                        "· 시작할 때마다 '화면·소리 캡처' 동의가 필요해요",
+                        "· 캡처를 막는 앱(스포티파이 등)은 자동으로 일반 EQ 로 처리해요",
+                        "· 원래 소리를 끄려면 DUMP 권한이 필요해요 (설정 → 진단)",
+                        "· 안드로이드 15+: 캡처 중 알림 내용이 가려져요 → 개발자 옵션 '화면 공유 보호 사용 안 함'",
                     ).joinToString(NL_STR))
                 }
                 VSpace(6)
-                ShizukuStatus()
-                VSpace(6)
                 if (convRunning) {
                     KeyValue("컨볼루션", "동작 중 · 재생 앱 ${sessions}개", C.Text)
-                    if (convRms < 1e-5f && live.isNotEmpty()) Hint("지금 들어오는 소리가 없어요")
+                    if (convRms < 1e-5f && live.isNotEmpty()) Hint("지금 캡처되는 소리가 없어요")
                 } else {
                     KeyValue("컨볼루션", "꺼짐 — 지금은 일반 EQ 로 동작", C.Orange)
                     OutlinedButton({ convMsg = ""; startConv() }) { Text("컨볼루션 시작", color = C.Accent) }
@@ -157,16 +154,19 @@ private fun ApplyModeCard(enabled: Boolean, mode: String, sessions: Int) {
 }
 
 /**
- * 크로스피드가 지금 나오는 소리에 실제로 걸리는지 (입력 크기로 판단, 1초마다 갱신). 꺼져 있으면 안 보임.
- * 걸리는 중: 강조색 바탕 + 깜빡이는 점, 켜졌는데 소리 없음: 회색.
+ * 크로스피드가 지금 나오는 소리에 실제로 걸리는지 (캡처 입력 크기로 판단, 1초마다 갱신). 꺼져 있으면 안 보임.
+ * 걸리는 중: 강조색 바탕 + 깜빡이는 점, 켜졌는데 소리 없음: 회색. 캡처가 막힌 앱이 열려 있으면 이름을 알려 줌.
  */
 @Composable
 private fun CrossfeedBanner(enabled: Boolean) {
     val spatialOn by AppState.spatialOn.collectAsState()
     val convOn by AppState.convRunning.collectAsState()
     val rms by AppState.convInputRms.collectAsState()
+    val noCap by AppState.noCaptureApps.collectAsState()
+    val playing by AppState.playingApps.collectAsState()
     val reverbOn by AppState.reverbOn.collectAsState()
     val reverbAmt by AppState.reverbAmount.collectAsState()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     if (!(enabled && spatialOn && convOn)) return
     val hearing = rms > 1e-4f
     val pulse by androidx.compose.animation.core.rememberInfiniteTransition(label = "cf").animateFloat(
@@ -185,9 +185,12 @@ private fun CrossfeedBanner(enabled: Boolean) {
             Column(Modifier.weight(1f)) {
                 Text(if (hearing) "HRTF 크로스피드 적용 중" else "HRTF 크로스피드 대기 중",
                     fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = if (hearing) C.Accent else C.Text)
-                Hint((if (hearing) "지금 나오는 소리에 걸리고 있어요" else "들어오는 소리가 없어요") +
+                Hint((if (hearing) "지금 나오는 소리에 걸리고 있어요" else "캡처되는 소리가 없어요") +
                     (if (reverbOn) " · 리버브 ${reverbAmt.roundToInt()}%" else ""))
             }
         }
+        // 지금 소리를 내는 앱만 (멈추거나 닫은 앱은 안 보임)
+        val blocked = playing.filter { it in noCap }.sorted().map { appLabel(ctx, it) }
+        if (blocked.isNotEmpty()) { VSpace(6); Hint("${blocked.joinToString(" · ")}: 캡처가 막힌 앱이라 크로스피드 없이 나와요", C.Orange) }
     }
 }

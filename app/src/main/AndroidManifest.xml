@@ -7,8 +7,11 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- EQ 정확도 측정(폰 출력 신호를 봄) · 컨볼루션 모드(재생 캡처). 마이크 녹음은 안 함 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 선택: 'adb shell pm grant com.ddalkkak.eq android.permission.DUMP' 로 주면 세션 번호가 가려진 기기에서도 재생 앱을 찾음 -->
     <uses-permission android:name="android.permission.DUMP" tools:ignore="ProtectedPermissions" />
@@ -31,8 +34,6 @@
         <package android:name="com.devdnua.equalizer.free" />
         <package android:name="com.devdnua.equalizer" />
         <package android:name="com.djit.equalizerplusforandroidfree" />
-        <!-- Shizuku 설치 여부 (컨볼루션) -->
-        <package android:name="moe.shizuku.privileged.api" />
         <intent>
             <action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL" />
         </intent>
@@ -66,7 +67,7 @@
         <service
             android:name=".engine.EqService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse|mediaProjection">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="System-wide audio equalizer that attaches DynamicsProcessing to playback sessions" />
@@ -101,15 +102,6 @@
                 android:name="android.service.quicksettings.ACTIVE_TILE"
                 android:value="true" />
         </service>
-
-        <!-- Shizuku 가 우리 앱에 연결해 옴 (셸 권한 도우미) -->
-        <provider
-            android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="${applicationId}.shizuku"
-            android:enabled="true"
-            android:exported="true"
-            android:multiprocess="false"
-            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
         <!-- QR 스캐너 모듈을 설치할 때 미리 받아 둠 -->
         <meta-data

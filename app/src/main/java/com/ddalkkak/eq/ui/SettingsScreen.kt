@@ -72,6 +72,7 @@ fun SettingsScreen(modifier: Modifier, onOpenLink: () -> Unit) {
     }
     val hideIcon by AppState.hideIcon.collectAsState()
     val dpFrame by AppState.dpFrameMs.collectAsState()
+    val noCapture by AppState.noCaptureApps.collectAsState()
     var showMeasure by remember { mutableStateOf(false) }
     if (showMeasure) MeasureDialog { showMeasure = false }
     val processing by AppState.processing.collectAsState()
@@ -166,6 +167,10 @@ fun SettingsScreen(modifier: Modifier, onOpenLink: () -> Unit) {
                             if (pkg in eqPkgs) Badge("EQ 적용 중", C.Accent)
                             else if (pkg in playingPkgs) Badge("재생 중", C.Text2)
                             if (pkg in excluded) Badge("제외", C.Orange)
+                            if (mode == "conv" && pkg in noCapture) Badge("캡처 안 됨 → 일반 EQ", C.Text2)
+                        }
+                        if (mode == "conv" && pkg in noCapture) {
+                            TextButton({ AppState.markNoCapture(pkg, false) }) { Text("컨볼루션 다시 시도", color = C.Accent, fontSize = 13.sp) }
                         }
                     }
                     TextButton({ AppState.forgetApp(pkg) }) { Text("지우기", color = C.Text2, fontSize = 13.sp) }
@@ -238,8 +243,6 @@ fun SettingsScreen(modifier: Modifier, onOpenLink: () -> Unit) {
                 Hint("유튜브처럼 재생을 알려 주지 않는 앱에도 걸려면 필요해요 (한 번 주면 계속 유지).")
                 More("권한 주는 법") { DumpGuide(resumeTick) }
             }
-            ShizukuStatus()
-            Hint("컨볼루션(크로스피드)에 필요해요.")
             VSpace(6)
             if (log.isEmpty()) {
                 Hint("받은 세션이 없어요. 재생 앱에서 멈췄다 다시 재생해 보세요.")

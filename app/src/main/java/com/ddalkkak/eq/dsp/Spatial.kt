@@ -8,7 +8,7 @@ import kotlin.math.roundToInt
 /**
  * HRTF 크로스피드 (앞 ±30° 스피커, IIR) — PC app/core/spatial.py 와 같은 계산.
  * 채널마다 c = center(x) → 왼쪽 = ipsi(c_L) + contra(c_R 를 delay 샘플 늦춤), 오른쪽은 거꾸로.
- * 좌우를 섞어야 해서 DynamicsProcessing(채널마다 따로)으론 못 하고, 컨볼루션(Shizuku) 경로 앞에 둠.
+ * 좌우를 섞어야 해서 DynamicsProcessing(채널마다 따로)으론 못 하고, 컨볼루션(재생 캡처) 경로 앞에 둠.
  * 측정과 무관한 고정 필터라 앱에 내장 (engine/SpatialFx), 프로필과 따로 켬.
  */
 data class SpatialPath(val gainDb: Double, val filters: List<Filter>) {

@@ -30,8 +30,8 @@ import kotlinx.coroutines.launch
 class EqService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     /**
-     * 세션마다 효과 하나. 컨볼루션 중엔 소리가 우리 쪽으로 넘어온 뒤에 효과를 뗌 (EQ 가 두 번 걸리지 않게).
-     * 넘어오기 전·돌아가기 전엔 효과를 붙여 둬서, 그 사이 프리앰프가 빠진 큰 소리가 새지 않게 함.
+     * 세션마다 효과 하나. 컨볼루션 중 '캡처되는 앱'은 같은 효과를 음소거 값으로 바꿔 원래 소리를 끔 (캡처 안 되는 앱은 일반 EQ).
+     * 모드를 바꿀 때 효과를 떼었다 붙이지 않고 값만 바꿔서, 그 사이 프리앰프가 빠진 큰 소리가 새지 않게 함.
      */
     private val engine = EqEngine("EqService")
     private var mode: String? = null
@@ -74,7 +74,7 @@ class EqService : Service() {
     @Synchronized
     private fun sessionClosed(s: Int, pkg: String) {
         live.remove(s)
-        reported.remove(s)
+        reported.remove(s); preConvSessions.remove(s)
         engine.detach(s)
         AppState.logSession(pkg, s, "닫힘", "해제")
         publish()
@@ -99,10 +99,10 @@ class EqService : Service() {
             val convOn = AppState.convRunning.value
             for ((s, pkg) in live) {
                 val want = whyNot(pkg) == null
-                // 컨볼루션: 소리가 원래 출력 대신 우리 쪽으로 오므로 효과를 뗌 (EQ 가 두 번 걸리지 않게).
-                // 첫 소리가 넘어오기 전까지는 EQ 를 그대로 둠 (그 사이 EQ 빠진 큰 소리가 나지 않게)
-                if (want && convOn && handed) { if (s in engine.sessions) engine.detach(s) }
-                else if (want) engine.attach(s)
+                // 컨볼루션 중: 캡처되는 앱은 원래 소리를 끄고(캡처본에 IR), 캡처 안 되는 앱은 일반 EQ
+                // 캡처를 시작하기 전부터 있던 재생은 캡처 경로로 안 넘어와서(앱이 새로 재생을 만들어야 넘어옴) 일반 EQ 로 둠
+                val mute = want && convOn && pkg !in AppState.noCaptureApps.value && s !in preConvSessions
+                if (want) engine.attach(s, mute)          // 이미 붙어 있으면 값만 (EQ ↔ 음소거)
                 else if (s in engine.sessions) engine.detach(s)
             }
             // 전역에서 넘어왔으면: 앱별 효과를 다 붙인 뒤에 세션 0 을 뗌
@@ -129,13 +129,6 @@ class EqService : Service() {
         ContextCompat.registerReceiver(this, receiver, f, ContextCompat.RECEIVER_EXPORTED)
 
         engine.frameMs = AppState.dpFrameMs.value
-        ShizukuLink.onHelperDied = {
-            scope.launch {
-                if (conv == null) return@launch
-                stopConv()
-                AppState.logSession("(컨볼루션)", 0, "닫힘", "Shizuku 도우미가 끝나서 일반 EQ 로 돌아감")
-            }
-        }
         scope.launch { AppState.attachMode.collect { m -> switchMode(m) } }
         scope.launch {
             // 처리 단위를 바꾸면 효과를 새로 만들어야 함 (설정이 만들 때만 적용됨)
@@ -147,20 +140,8 @@ class EqService : Service() {
             combine(AppState.excludedApps, AppState.processing) { _, _ -> Unit }.collect { reconcile() }
         }
         scope.launch {
-            // 자동으로 쉬면 컨볼루션도 멈춤 (원래 소리 그대로) — 다시 쉬지 않게 되면 이어서
+            // 자동으로 쉬면 컨볼루션(재생 캡처)도 멈춤 (원래 소리 그대로)
             AppState.autoPaused.collect { if (it && conv != null) stopConv() }
-        }
-        scope.launch {
-            // 이어서 켜기: 컨볼루션 모드에서 켜 두었는데 끊긴 경우(재부팅·Shizuku 꺼짐·자동으로 쉼)
-            // Shizuku 가 다시 준비되면 컨볼루션(+크로스피드)을 다시 시작
-            combine(ShizukuLink.status, AppState.autoPaused, AppState.attachMode) { st, paused, m ->
-                st == ShizukuLink.Status.READY && !paused && m == "conv"
-            }.distinctUntilChanged().collect { ok ->
-                if (ok && conv == null && !convStarting && AppState.store.convWanted) {
-                    AppState.logSession("(컨볼루션)", 0, "열림", "이어서 시작")
-                    startConv(resume = true)
-                }
-            }
         }
         scope.launch {
             // 취향 고르기 중이면 후보(preview)를 지금 프로필 대신. 개인화 테스트 중(testing)이면 끔 (테스트 소리에 EQ 를 직접 걸어서)
@@ -176,8 +157,10 @@ class EqService : Service() {
             }.distinctUntilChanged().collect { engine.update(it) }
         }
         scope.launch {
-            // 컨볼루션 시작/끝 → 세션마다 EQ 를 붙일지 다시 고름
-            AppState.convRunning.collect { synchronized(this@EqService) { reconcile() } }
+            // 컨볼루션 시작/끝 · 캡처 안 되는 앱이 바뀌면 세션마다 음소거/EQ 를 다시 고름 (+ 캡처 대상도 다시)
+            combine(AppState.convRunning, AppState.noCaptureApps) { _, _ -> Unit }.collect {
+                synchronized(this@EqService) { reconcile(); if (conv != null) conv?.start(excludedUids()) }
+            }
         }
         scope.launch {
             // 컨볼루션 IR: 프로필·비교 상태가 바뀌면 다시 만듦
@@ -203,13 +186,20 @@ class EqService : Service() {
             }
         }
         scope.launch {
-            // 제외한 앱이 바뀌면 도우미를 다시 (제외 앱은 안 가져가서 원래 소리 그대로)
+            // 제외한 앱이 바뀌면 캡처를 다시 (제외 앱은 캡처에서도 빼서 원래 소리 그대로)
             AppState.excludedApps.collect { if (conv != null) synchronized(this@EqService) { conv?.start(excludedUids()) } }
         }
         scope.launch {
+            var silent = 0
             while (true) {
                 kotlinx.coroutines.delay(1000)
-                AppState.convInputRms.value = conv?.inputRms ?: 0f
+                val c = conv
+                AppState.convInputRms.value = c?.inputRms ?: 0f
+                silent = if (c != null && c.inputRms < 1e-6f) silent + 1 else 0
+                if (silent >= 3) {
+                    silent = 0
+                    detectNoCapture()
+                }
             }
         }
         scope.launch {
@@ -225,14 +215,14 @@ class EqService : Service() {
 
     /**
      * 모드 전환. 효과를 다 떼었다 다시 붙이면 그 사이(재생 앱을 다시 찾는 동안) 프리앰프가 빠진 큰 소리가 나서,
-     * 앱 세션 ↔ 컨볼루션은 붙어 있는 효과를 그대로 둠. 전역 ↔ 앱별은 새 쪽을 먼저 붙이고 옛 쪽을 뗌.
+     * 앱 세션 ↔ 컨볼루션은 붙어 있는 효과를 그대로 두고 값(EQ/음소거)만 바꿈. 전역 ↔ 앱별은 새 쪽을 먼저 붙이고 옛 쪽을 뗌.
      */
     @Synchronized
     private fun switchMode(m: String) {
         if (m == mode) return
         val prev = mode
         mode = m
-        if (m != "conv") { stopConv(); AppState.store.convWanted = false }
+        if (m != "conv") stopConv()
         val perApp = m == "session" || m == "conv"
         if (!perApp) { watcher?.stop(); watcher = null }
         if (perApp && watcher == null) {
@@ -252,7 +242,12 @@ class EqService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_CONV_START -> startConv()
+            ACTION_CONV_START -> {
+                val code = intent.getIntExtra("code", 0)
+                val data = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra("data", Intent::class.java)
+                    else @Suppress("DEPRECATION") intent.getParcelableExtra("data")
+                if (data != null) startConv(code, data)
+            }
             Notifier.ACTION_STOP -> { AppState.setEnabled(false); stopSelf() }
             Notifier.ACTION_START -> if (AppState.active != null) AppState.setEnabled(true) else stopSelf()
             Notifier.ACTION_SPATIAL -> AppState.setSpatialOn(!AppState.spatialOn.value)
@@ -285,19 +280,19 @@ class EqService : Service() {
     private var conv: ConvEngine? = null
     @Volatile private var lastIr: List<FloatArray>? = null
     @Volatile private var lastIrConv: ConvEngine? = null
-    /** 첫 소리가 우리 쪽으로 넘어옴 → 재생 앱 세션의 EQ 효과를 뗌 */
-    @Volatile private var handed = false
+    /** 컨볼루션을 시작할 때 이미 있던 세션 (캡처가 안 되므로 일반 EQ) */
+    private val preConvSessions = HashSet<Int>()
+    private var projection: android.media.projection.MediaProjection? = null
 
-    private fun excludedUids(): List<Int> = AppState.excludedApps.value.mapNotNull {
+    private fun excludedUids(): List<Int> = (AppState.excludedApps.value + AppState.noCaptureApps.value).mapNotNull {
         runCatching { packageManager.getPackageUid(it, 0) }.getOrNull()
     }
 
-    private fun spatialSetting() = combine(AppState.spatialOn, AppState.reverbOn, AppState.reverbAmount, AppState.head) { on, rv, amt, hd ->
-        listOf(on, rv, amt, hd) }
+    private fun spatialSetting() = combine(AppState.spatialOn, AppState.reverbOn, AppState.reverbAmount) { on, rv, amt -> Triple(on, rv, amt) }
 
     /** 크로스피드·리버브 (내장 모델, 앱 설정). off: 원음 비교 중 · 크로스피드 끄고 비교 중 */
     private fun applySpatial(c: ConvEngine, off: Boolean) {
-        val m = AppState.head.value.let { (w, s) -> SpatialFx.model(w, s) }
+        val m = SpatialFx.model
         if (m == null || off || !AppState.spatialOn.value) { c.setSpatial(null); return }
         val amt = AppState.reverbAmount.value
         val rv = if (SpatialFx.reverbActive(AppState.reverbOn.value, amt)) runCatching { SpatialFx.reverbIrs(amt) }.getOrNull() else null
@@ -325,70 +320,84 @@ class EqService : Service() {
         }
     }
 
-    /** 컨볼루션 시작: Shizuku 도우미를 띄워 재생 소리를 받음 */
-    @Volatile private var convStarting = false
+    private suspend fun handOverPreConv() {
+        val ss = synchronized(this) {
+            preConvSessions.filter { s -> live[s]?.let { whyNot(it) == null && it !in AppState.noCaptureApps.value } == true }
+        }
+        val steps = 10
+        for (k in 1 until steps) {
+            val db = (20 * Math.log10(1.0 - k.toDouble() / steps)).toFloat()      // 크기를 직선으로 줄임
+            ss.forEach { engine.setGainOffset(it, db) }
+            kotlinx.coroutines.delay(30)
+        }
+        synchronized(this) {
+            if (conv != null) { preConvSessions.clear(); reconcile(); android.util.Log.i("EqService", "원래 소리 넘김: $ss → 음소거 ${ss.count { engine.isMuted(it) }}") }
+            else ss.forEach { engine.setGainOffset(it, 0f) }          // 그사이 컨볼루션이 끝났으면 원래 크기로
+        }
+    }
 
-    /** resume: 끊겼던 걸 이어서 켜는 중 (크로스피드도 켜져 있었으면 다시 켬) */
-    private fun startConv(resume: Boolean = false) {
-        android.util.Log.i("EqService", "컨볼루션 시작 요청" + if (resume) " (이어서)" else "")
-        convStarting = true
-        scope.launch {
-            val h = try {
-                kotlinx.coroutines.withContext(Dispatchers.Main) { ShizukuLink.helper(this@EqService) }
-            } catch (e: Exception) {
-                android.util.Log.e("EqService", "Shizuku 도우미 연결 실패", e)
-                AppState.logSession("(컨볼루션)", 0, "열림", "Shizuku 연결 실패: ${e.message}")
-                convStarting = false
-                return@launch
+    /** 캡처가 3초째 비어 있는데 재생 중(started)인 음소거 앱이 있으면 → 그 앱은 캡처를 막는 앱 */
+    private fun detectNoCapture() {
+        if (!AudioInfo.hasDump(this)) return
+        val txt = runCatching {
+            val p = ProcessBuilder("dumpsys", "audio").redirectErrorStream(true).start()
+            p.inputStream.bufferedReader().readText().also { p.waitFor() }
+        }.getOrDefault("")
+        val started = AudioInfo.parsePlayback(txt).filter { it.second == "started" }.map { it.third }.toSet()
+        val culprits = synchronized(this) { live.filter { (s, pkg) -> s in started && engine.isMuted(s) && pkg.isNotBlank() }.values.toSet() }
+        for (pkg in culprits) {
+            AppState.markNoCapture(pkg, true)
+            AppState.logSession(pkg, 0, "컨볼루션", "캡처가 안 되는 앱 → 일반 EQ 로 처리")
+        }
+    }
+
+    @Synchronized
+    private fun startConv(code: Int, data: Intent) {
+        android.util.Log.i("EqService", "컨볼루션 시작 요청")
+        // 안드로이드 14+: 캡처 동의를 받은 뒤 '미디어 프로젝션' 종류로 포그라운드를 다시 선언해야 캡처 가능
+        val n = Notifier.build(this, true, AppState.active?.name ?: "프로필 없음", paused = AppState.autoPaused.value)
+        if (Build.VERSION.SDK_INT >= 34) startForeground(Notifier.ID_ON, n,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        else if (Build.VERSION.SDK_INT >= 29) startForeground(Notifier.ID_ON, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        stopConv(restarting = true)        // 새로 여는 중 → 크로스피드는 그대로
+        try {
+            val mpm = getSystemService(android.media.projection.MediaProjectionManager::class.java)
+            val proj = mpm.getMediaProjection(code, data) ?: throw IllegalStateException("캡처 권한을 받지 못했어요")
+            proj.registerCallback(object : android.media.projection.MediaProjection.Callback() {
+                override fun onStop() { scope.launch { if (projection !== proj) return@launch; stopConv(); AppState.logSession("(컨볼루션)", 0, "닫힘", "캡처가 끝나서 일반 EQ 로 돌아감") } }
+            }, android.os.Handler(mainLooper))
+            projection = proj
+            val c = ConvEngine(this, proj)
+            // 이미 재생 중이던 소리도 캡처됨 → 캡처 소리가 들어오기 시작하면 원래 소리를 0.3초 동안 줄이고 음소거
+            // (그동안 컨볼루션 쪽은 같은 시간 동안 커짐: 두 소리가 겹쳐 커지거나 끊기는 틈 없이)
+            c.onFirstSignal = { scope.launch { handOverPreConv() } }
+            AppState.active?.let {
+                c.setIr(convIr(it, AppState.compare.value, AppState.bypass.value))
             }
-            synchronized(this@EqService) {
-                stopConv(restarting = true)
-                try {
-                    val c = ConvEngine(this@EqService, h)
-                    c.onFirstSignal = {
-                        scope.launch { synchronized(this@EqService) { if (conv === c) { handed = true; reconcile() } } }
-                    }
-                    c.onEnded = {
-                        scope.launch {
-                            if (conv !== c) return@launch
-                            stopConv()
-                            AppState.logSession("(컨볼루션)", 0, "닫힘", "Shizuku 소리가 끊겨서 일반 EQ 로 돌아감")
-                        }
-                    }
-                    AppState.active?.let { c.setIr(convIr(it, AppState.compare.value, AppState.bypass.value)) }
-                    AppState.spatialBypass.value = false
-                    applySpatial(c, AppState.compare.value && AppState.bypass.value)
-                    handed = false
-                    c.start(excludedUids())
-                    conv = c
-                    AppState.convRunning.value = true
-                    AppState.store.convWanted = true
-                    if (resume && AppState.store.convSpatial) AppState.setSpatialOn(true)
-                    AppState.logSession("(컨볼루션)", 0, "열림", "시작")
-                } catch (e: Exception) {
-                    android.util.Log.e("EqService", "컨볼루션 시작 실패", e)
-                    AppState.logSession("(컨볼루션)", 0, "열림", "시작 실패: ${e.message}")
-                    stopConv()
-                } finally {
-                    convStarting = false
-                }
-            }
+            AppState.spatialBypass.value = false
+            applySpatial(c, AppState.compare.value && AppState.bypass.value)
+            c.start(excludedUids())
+            conv = c
+            synchronized(this) { preConvSessions.clear(); preConvSessions += live.keys }
+            AppState.convRunning.value = true
+            AppState.logSession("(컨볼루션)", 0, "열림", "시작")
+        } catch (e: Exception) {
+            android.util.Log.e("EqService", "컨볼루션 시작 실패", e)
+            AppState.logSession("(컨볼루션)", 0, "열림", "시작 실패: ${e.message}")
+            stopConv()
         }
     }
 
     @Synchronized
     private fun stopConv(restarting: Boolean = false) {
-        // 원래 출력으로 돌아가기 전에 EQ 부터 다시 붙임 (EQ 빠진 큰 소리가 새지 않게)
-        handed = false
-        val wasRunning = conv != null
-        AppState.convRunning.value = false
-        if (conv != null) reconcile()
+        val was = conv != null
         conv?.stop(); conv = null
-        if (!restarting) ShizukuLink.release(this)
-        // 크로스피드가 켜져 있었는지 기억 (이어서 켤 때 다시 켬). 컨볼루션 모드를 떠나면 convWanted 를 지움
-        if (!restarting && wasRunning) AppState.store.convSpatial = AppState.spatialOn.value
-        if (!restarting) AppState.setSpatialOn(false)   // 컨볼루션이 끊기면 크로스피드도 끔 (켜진 채 안 걸리는 상태가 없게)
+        projection?.let { runCatching { it.stop() } }; projection = null
+        AppState.convRunning.value = false
+        if (!restarting) AppState.setSpatialOn(false)   // 캡처가 끊기면 크로스피드도 끔 (켜진 채 안 걸리는 상태가 없게)
         AppState.spatialBypass.value = false
+        // 음소거해 둔 원래 소리를 바로 EQ 로 (효과는 그대로 두고 값만 바꿔서 큰 소리가 새지 않게)
+        if (was) reconcile()
     }
 
     /** 알림의 크로스피드 버튼: null = 안 보임 (컨볼루션 아님), true/false = 지금 켜짐/꺼짐 */

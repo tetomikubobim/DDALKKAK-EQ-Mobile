@@ -20,8 +20,8 @@ android {
         applicationId = "com.ddalkkak.eq"
         minSdk = 29          // DynamicsProcessing(28) · 재생 캡처(29, 컨볼루션 모드)
         targetSdk = 35
-        versionCode = 10200      // 주.부.수 → 주*10000 + 부*100 + 수 (올리기만 하면 됨)
-        versionName = "1.2.0"
+        versionCode = 10201      // 주.부.수 → 주*10000 + 부*100 + 수 (올리기만 하면 됨)
+        versionName = "1.2.1"
     }
     signingConfigs {
         if (ksFile.exists()) create("release") {
@@ -44,7 +44,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true; buildConfig = true; aidl = true }
+    buildFeatures { compose = true; buildConfig = true }
     testOptions { unitTests.isReturnDefaultValues = true }
 }
 
@@ -63,9 +63,6 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
-    // Shizuku: 셸 권한 도우미로 재생 소리를 가져옴 (캡처 동의 없이 · 캡처 막은 앱도)
-    implementation("dev.rikka.shizuku:api:13.1.5")
-    implementation("dev.rikka.shizuku:provider:13.1.5")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

@@ -1,39 +1,49 @@
 package com.ddalkkak.eq.ui
 
+import android.Manifest
+import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionConfig
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.ddalkkak.eq.engine.AppState
 import com.ddalkkak.eq.engine.EqService
-import com.ddalkkak.eq.engine.ShizukuLink
-import kotlinx.coroutines.launch
 
 /**
- * 컨볼루션 시작: Shizuku 도우미로 재생 소리를 받음 (처음 한 번 Shizuku 권한).
- * Shizuku 가 꺼져 있거나 안드로이드 13 미만이면 안내만 (그동안은 일반 EQ).
+ * 컨볼루션 시작: 녹음 권한(재생 캡처에 필요, 마이크는 안 씀) → 화면·소리 캡처 동의 → 서비스에 넘김.
+ * 캡처 동의는 안드로이드 규칙상 시작할 때마다 받아야 함 (재부팅·서비스 재시작 뒤엔 다시).
  */
 @Composable
 fun rememberConvStarter(onError: (String) -> Unit): () -> Unit {
     val ctx = LocalContext.current
     val setEnabled = rememberSetEnabled()
-    val scope = rememberCoroutineScope()
-    fun start() {
-        if (!AppState.enabled.value) setEnabled(true)
-        ContextCompat.startForegroundService(ctx, Intent(ctx, EqService::class.java).setAction(EqService.ACTION_CONV_START))
+    val capture = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val data = r.data
+        android.util.Log.i("ConvStart", "캡처 동의 결과 ${r.resultCode} data=${data != null}")
+        if (r.resultCode == Activity.RESULT_OK && data != null) {
+            if (!AppState.enabled.value) setEnabled(true)
+            ContextCompat.startForegroundService(ctx, Intent(ctx, EqService::class.java)
+                .setAction(EqService.ACTION_CONV_START).putExtra("code", r.resultCode).putExtra("data", data))
+        } else onError("캡처를 허용하지 않아서 컨볼루션을 시작하지 못했어요. 그동안은 일반 EQ 로 동작해요")
+    }
+    fun ask() {
+        val mpm = ctx.getSystemService(MediaProjectionManager::class.java)
+        // 안드로이드 14+: '앱 하나만'을 고르면 그 앱 소리만 캡처돼서, 전체 화면으로 고정
+        val i = if (Build.VERSION.SDK_INT >= 34) mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            else mpm.createScreenCaptureIntent()
+        capture.launch(i)
+    }
+    val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) ask() else onError("재생 소리를 캡처하려면 녹음 권한이 필요해요 (마이크로 녹음하진 않아요)")
     }
     return {
-        ShizukuLink.refresh()
-        when (ShizukuLink.status.value) {
-            ShizukuLink.Status.READY -> start()
-            ShizukuLink.Status.NO_PERMISSION -> scope.launch {
-                if (ShizukuLink.requestPermission()) start()
-                else onError("Shizuku 권한을 허용해야 컨볼루션을 쓸 수 있어요. Shizuku 앱 → 앱 관리에서 딸깍 EQ 를 허용해 주세요")
-            }
-            ShizukuLink.Status.NOT_INSTALLED -> onError("컨볼루션에는 Shizuku 앱이 필요해요. 설치하고 켜는 법은 아래 'Shizuku' 를 보세요")
-            ShizukuLink.Status.NOT_RUNNING -> onError("Shizuku 가 꺼져 있어요. Shizuku 앱에서 '시작'을 누른 뒤 다시 해 주세요 (재부팅하면 꺼져요)")
-            ShizukuLink.Status.UNSUPPORTED -> onError("컨볼루션은 안드로이드 13 이상에서만 돼요")
-        }
+        if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) ask()
+        else mic.launch(Manifest.permission.RECORD_AUDIO)
     }
 }

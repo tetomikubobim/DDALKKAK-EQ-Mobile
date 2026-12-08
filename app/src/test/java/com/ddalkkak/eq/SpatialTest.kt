@@ -29,31 +29,6 @@ class SpatialTest {
         }
     }
 
-    /** 머리 크기 맞춤: 앱 내장 heads 에서 고른 모델 = PC head_model 과 같은 출력 · 24개 모두 있고 지연이 한 샘플씩 */
-    @Test fun headModelsMatchPc() {
-        val b = JSONObject(java.io.File("src/main/assets/spatial/spatial_builtin.json").readText())
-        val hv = b.getJSONObject("heads").getJSONObject("variants")
-        assertEquals(24, hv.length())
-        for (w in -2..2) for (s in -2..2) {
-            if (w == 0 && s == 0) continue
-            val v = SpatialModel.parse(hv.getJSONObject("$w,$s"))!!
-            assertEquals("$w,$s", m.delaySamples(48000) + w, v.delaySamples(48000))
-            assertEquals(m.contra.gainDb + 1.5 * s, v.contra.gainDb, 0.011)
-            assertEquals(m.ipsi, v.ipsi)
-        }
-        val h = g.getJSONObject("head")
-        val hm = SpatialModel.parse(hv.getJSONObject("${h.getInt("width")},${h.getInt("shadow")}"))!!
-        assertEquals(h.getInt("delay_samples"), hm.delaySamples(48000))
-        val n = g.getInt("n")
-        val out = FloatArray(2 * n)
-        SpatialIir(hm).process(input(n), out)
-        val l = h.getJSONArray("out_L"); val r = h.getJSONArray("out_R")
-        for (i in 0 until n) {
-            assertEquals("L[$i]", l.getDouble(i), out[2 * i].toDouble(), 1e-5)
-            assertEquals("R[$i]", r.getDouble(i), out[2 * i + 1].toDouble(), 1e-5)
-        }
-    }
-
     @Test fun blocksAndInPlace() {
         val n = 64
         val whole = FloatArray(2 * n)

@@ -27,8 +27,8 @@ import kotlin.math.roundToInt
 
 /**
  * HRTF 크로스피드 · 리버브 (앱에 내장, 측정과 무관 → 프로필과 따로 켜고 조절하는 앱 설정).
- * 좌우를 섞어야 해서 컨볼루션(Shizuku) 모드에서만 걸림 → 켤 때 컨볼루션이 아니면 안내하고 바꿔서 시작.
- * 컨볼루션이 끝나면(서비스가 멈추거나 Shizuku 가 꺼짐) 크로스피드도 꺼짐.
+ * 좌우를 섞어야 해서 컨볼루션(재생 캡처) 모드에서만 걸림 → 켤 때 컨볼루션이 아니면 안내하고 바꿔서 시작.
+ * 캡처가 끝나면(서비스가 멈추거나 사용자가 닫음) 크로스피드도 꺼짐.
  */
 @Composable
 fun SpatialCard() {
@@ -39,7 +39,7 @@ fun SpatialCard() {
     val mode by AppState.attachMode.collectAsState()
     var ask by remember { mutableStateOf(false) }
     var convMsg by remember { mutableStateOf("") }
-    // 컨볼루션을 못 열면(Shizuku 꺼짐 등) 크로스피드도 끔
+    // 캡처를 못 열면(동의 안 함 등) 크로스피드도 끔
     val startConv = rememberConvStarter { convMsg = it; AppState.setSpatialOn(false) }
 
     fun setOn(on: Boolean) {
@@ -63,15 +63,13 @@ fun SpatialCard() {
                 colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
         }
         if (spatialOn && reverbOn) AmountSlider()
-        if (spatialOn) { VSpace(6); HeadSettings() }
         VSpace(6)
         More {
             Hint("5128 머리 측정 HRTF 로 만든 크로스피드예요. 헤드폰 측정·EQ 와 상관없는 고정 필터라 어떤 프로필에서든 똑같이 걸려요. " +
-                "켜도 가운데 소리의 음색·크기는 그대로예요. 머리 크기를 맞추면 좌우 소리가 귀에 붙거나 너무 퍼지지 않게 고를 수 있어요. " +
-                "섞여서 커지는 소리는 끝의 리미터가 넘칠 때만 살짝 줄여요 (음량을 미리 내리지 않음). 리버브는 작은 방의 짧은 울림이에요 (켜도 음색은 그대로 맞춤). " +
+                "켜도 가운데 소리의 음색·크기는 그대로예요. 리버브는 작은 방의 짧은 울림이에요 (켜도 음색은 그대로 맞춤). " +
                 "좌우 소리를 섞어야 해서 컨볼루션 모드에서만 걸려요.")
         }
-        if (convMsg.isNotEmpty()) { Hint(convMsg, C.Red); ShizukuStatus() }
+        if (convMsg.isNotEmpty()) Hint(convMsg, C.Red)
     }
 
     if (ask) {
@@ -80,10 +78,12 @@ fun SpatialCard() {
             title = { Text("컨볼루션 모드로 바꿀까요?") },
             text = {
                 Text(listOf(
-                    "크로스피드는 좌우 소리를 섞어야 해서 컨볼루션 모드에서만 걸려요. 안드로이드의 일반 EQ(앱 세션 · 전역)는 채널마다 따로만 처리해서 좌우를 섞을 수 없어요.",
+                    "크로스피드는 좌우 소리를 섞어야 해서 컨볼루션(재생 소리 캡처) 모드에서만 걸려요. 안드로이드의 일반 EQ(앱 세션 · 전역)는 채널마다 따로만 처리해서 좌우를 섞을 수 없어요.",
                     "",
-                    "· Shizuku 앱이 켜져 있어야 해요 (처음 한 번 권한 허용, 재부팅하면 Shizuku 에서 '시작'을 다시 — 그러면 컨볼루션·크로스피드가 이어서 켜져요)",
+                    "· 시작할 때마다 '화면·소리 캡처' 동의가 필요해요 (녹음 권한은 처음 한 번 — 마이크는 안 써요)",
                     "· 소리가 약 0.1초 늦게 나와요 (영상은 살짝 어긋날 수 있어요)",
+                    "· 캡처를 막는 앱(스포티파이 등)은 크로스피드 없이 일반 EQ 로 나와요",
+                    "· 원래 소리를 끄려면 DUMP 권한이 필요해요 (설정 → 진단)",
                 ).joinToString("\n"), fontSize = 14.sp)
             },
             confirmButton = {

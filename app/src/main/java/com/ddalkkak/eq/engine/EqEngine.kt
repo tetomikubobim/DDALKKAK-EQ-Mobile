@@ -98,8 +98,8 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
      * → 최대 우선순위로 요청.
      */
     @Synchronized
-    fun attach(session: Int): Boolean {
-        if (session in effects) return true
+    fun attach(session: Int, mute: Boolean = false): Boolean {
+        if (session in effects) { setMuted(session, mute); return true }
         return try {
             val dp = DynamicsProcessing(Int.MAX_VALUE, session, config())
             if (!dp.hasControl()) {
@@ -109,7 +109,8 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
                 return false
             }
             effects[session] = dp
-            apply(session, dp, params)
+            if (mute) muted += session else muted -= session
+            apply(session, dp, paramsFor(session))
             Log.i(tag, "attach $session")
             true
         } catch (e: UnsupportedOperationException) {
@@ -125,7 +126,7 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
 
     @Synchronized
     fun detach(session: Int) {
-        applied -= session
+        muted -= session; applied -= session
         effects.remove(session)?.let { runCatching { it.enabled = false; it.release() } }
     }
 
@@ -134,8 +135,31 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
         if (p == params) return
         params = p
         val dead = ArrayList<Int>()
-        for ((s, dp) in effects) if (!apply(s, dp, p)) dead += s
+        for ((s, dp) in effects) if (s !in muted && !apply(s, dp, p)) dead += s
         dead.forEach { detach(it) }
+    }
+
+    /**
+     * 세션을 음소거(컨볼루션: 원래 소리 끄기) ↔ EQ 로 바꿈. 효과를 떼었다 붙이지 않고 값만 바꿔서
+     * 그 사이 처리 안 된 소리(프리앰프가 빠진 큰 소리)가 새지 않음.
+     */
+    @Synchronized
+    fun setMuted(session: Int, mute: Boolean) {
+        if ((session in muted) == mute) return
+        if (mute) muted += session else muted -= session
+        val dp = effects[session] ?: return
+        if (!apply(session, dp, paramsFor(session))) detach(session)
+    }
+
+    fun isMuted(session: Int): Boolean = session in muted
+
+    /** 지금 값에 게인만 더함 (컨볼루션으로 넘어갈 때 원래 소리를 천천히 줄이는 용도). 음소거된 세션은 그대로 */
+    @Synchronized
+    fun setGainOffset(session: Int, db: Float) {
+        if (session in muted) return
+        val dp = effects[session] ?: return
+        val p = applied[session] ?: return
+        runCatching { dp.setInputGainbyChannel(0, p.gainL + db); dp.setInputGainbyChannel(1, p.gainR + db) }
     }
 
     @Synchronized
@@ -151,15 +175,21 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
     fun rebuild(frameMs: Float) {
         this.frameMs = frameMs
         val ss = effects.keys.toList()
+        val mutedNow = muted.toSet()
         for (s in ss) {
             effects.remove(s)?.let { runCatching { it.release() } }
             applied -= s
-            attach(s)
+            attach(s, s in mutedNow)
         }
     }
 
+    private val muted = HashSet<Int>()
     /** 세션마다 마지막으로 넣은 값 (게인을 바꾸는 순서를 정하려고) */
     private val applied = HashMap<Int, EngineParams>()
+
+    private fun paramsFor(s: Int): EngineParams = if (s in muted) muteParams() else params
+
+    private fun muteParams() = EngineParams(true, FloatArray(layout.size), FloatArray(layout.size), -200f, -200f, false, layout)
 
     private fun apply(session: Int, dp: DynamicsProcessing, p: EngineParams): Boolean = try {
         val lay = layout

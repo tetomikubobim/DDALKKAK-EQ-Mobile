@@ -33,20 +33,6 @@ class Store(private val ctx: Context) {
     var spatialOn: Boolean
         get() = prefs.getBoolean("spatialOn", false)
         set(v) = prefs.edit().putBoolean("spatialOn", v).apply()
-    /** 크로스피드 머리 크기: 너비 · 좌우 (-2~2) */
-    var headWidth: Int
-        get() = prefs.getInt("headWidth", 0)
-        set(v) = prefs.edit().putInt("headWidth", v).apply()
-    var headShadow: Int
-        get() = prefs.getInt("headShadow", 0)
-        set(v) = prefs.edit().putInt("headShadow", v).apply()
-    /** 재부팅 등으로 Shizuku 가 꺼지기 전 컨볼루션·크로스피드가 켜져 있었는지 (Shizuku 가 다시 켜지면 이어서) */
-    var convWanted: Boolean
-        get() = prefs.getBoolean("convWanted", false)
-        set(v) = prefs.edit().putBoolean("convWanted", v).apply()
-    var convSpatial: Boolean
-        get() = prefs.getBoolean("convSpatial", false)
-        set(v) = prefs.edit().putBoolean("convSpatial", v).apply()
     var reverbOn: Boolean
         get() = prefs.getBoolean("reverbOn", false)
         set(v) = prefs.edit().putBoolean("reverbOn", v).apply()
@@ -125,6 +111,10 @@ class Store(private val ctx: Context) {
         get() = prefs.getFloat("dpFrame2", 20f).let { if (it < 10f) 10f else it }
         set(v) = prefs.edit().putFloat("dpFrame2", v).apply()
 
+    /** 재생 캡처를 막는 앱 (컨볼루션 모드에서 일반 EQ 로 처리). 스포티파이는 처음부터 */
+    var noCaptureApps: Set<String>
+        get() = prefs.getStringSet("noCapture", setOf("com.spotify.music"))!!.toSet()
+        set(v) = prefs.edit().putStringSet("noCapture", v).apply()
 
     /** 앱을 열 때 GitHub 에서 새 버전을 찾아 확인 없이 설치 (안드로이드 12+, 첫 업데이트는 확인 필요) */
     var autoUpdate: Boolean
