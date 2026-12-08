@@ -1,3 +1,5 @@
+[![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/tetomikubobim)<br>
+
 # 딸깍 EQ (안드로이드)
 
 폰의 **모든 앱 소리**에 보정 EQ 를 거는 앱이에요 (루트 필요 없음).
