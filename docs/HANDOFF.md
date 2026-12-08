@@ -84,7 +84,8 @@ PC 앱이 v1.3.0 으로 올라감(크로스피드·리버브 등). 안드로이�
   (후보를 `AppState.preview` 로 지금 음악에 바로 걸기, 체감 음량 맞춤). 테스트 소리는 `engine/TestPlayer.kt`(그동안 EQ 잠깐 끔)
 - `Profile.recipe` (저장·묶음 `recipe` 키, PC protocol.md §3.1). 필터를 손으로 고치면 '덮어써져요' 경고
 - 실기 확인함: 검색(151곳 · 46856개) → 받기 → 새 프로필 AutoEQ → 개인화 라운드 → 취향 저음·고음
-- [ ] 남음: 스윕 실기 확인, PC 에서 recipe 묶음 실제로 받아보기, Fr.GRID 와 RoomReverb.GRID(479점) 통일 검토
+- [x] PC ↔ 폰 recipe 주고받기 실기 확인 (2026-12-09, n5005 · AKG N5005)
+- [ ] 남음: 스윕 실기 확인, Fr.GRID 와 RoomReverb.GRID(479점) 통일 검토
 
 ### F. Shizuku · 머리 크기 맞춤 — 롤백 (2026-12-09, v1.2.1)
 - 2026-12-06 에 컨볼루션을 Shizuku(AudioPolicy)로 바꾸고 크로스피드 머리 크기 맞춤(24개 모델)을 넣었으나,
