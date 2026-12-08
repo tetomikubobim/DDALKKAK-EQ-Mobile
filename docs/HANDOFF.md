@@ -90,9 +90,10 @@ PC 앱이 v1.3.0 으로 올라감(크로스피드·리버브 등). 안드로이�
 - 2026-12-06 에 컨볼루션을 Shizuku(AudioPolicy)로 바꾸고 크로스피드 머리 크기 맞춤(24개 모델)을 넣었으나,
   **실사용 후 사용자 결정으로 되돌림**: Shizuku 는 화면이 꺼지면 바로 초기화돼서 재생 캡처보다 불편, 머리 크기는 체감 차이 없음.
   → 컨볼루션은 다시 재생 캡처(MediaProjection) 방식. `shell/`, `ShizukuLink`, `HeadTest`, `HeadFit`, `spatial_builtin.json` 의 `heads` 삭제
-- 남긴 것: **리미터** (`dsp/Limiter.kt`, ConvEngine 끝: 2ms 미리 보기 · -1 dBFS · 넘칠 때만) → 크로스피드 headroom 만큼 프리앰프를 내리지 않음.
-  **크로스피드 극저역 수정** (PC 모델 · golden 반영)
-- PC 저장소의 머리 크기 코드(`tools/make_spatial_heads.py` 등)는 그대로 둠 (정리할지 미정)
+- 남긴 것: **리미터** (`dsp/Limiter.kt`, ConvEngine 끝)는 안전장치로만. 크로스피드 headroom 만큼 프리앰프를 내리는 v1.2.0 방식으로 되돌림
+  (넘칠 때만 줄이는 방식은 큰 곡에서 음량이 들썩일 수 있어서 사용자가 거부, 2026-12-09).
+- 그대로: **크로스피드 극저역 수정** (PC 모델 · golden 반영)
+- PC 도 머리 크기 맞춤 되돌림 (PC v1.4.1, 극저역 수정은 유지)
 - [ ] 블루투스 출력에서 확인, 실제 지연 측정 (예상 약 0.1초)
 
 ### D. 기타

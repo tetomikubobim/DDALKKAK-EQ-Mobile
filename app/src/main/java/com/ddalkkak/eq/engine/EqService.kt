@@ -163,13 +163,14 @@ class EqService : Service() {
             }
         }
         scope.launch {
-            // 컨볼루션 IR: 프로필·비교 상태가 바뀌면 다시 만듦
+            // 컨볼루션 IR: 프로필·비교 상태·크로스피드 프리앰프가 바뀌면 다시 만듦
             combine(AppState.current(), AppState.compare, AppState.bypass, AppState.convRunning) { prof, cmp, byp, on ->
                 if (on) Triple(prof, cmp, byp) else null
-            }.distinctUntilChanged().collect { t ->
+            }.combine(spatialHeadroom()) { a, hr -> a?.let { it to hr } }.distinctUntilChanged().collect { a ->
                 val c = conv ?: return@collect
-                val p = (t ?: return@collect).first ?: return@collect
-                val ir = convIr(p, t.second, t.third)
+                val (t, hr) = a ?: return@collect
+                val p = t.first ?: return@collect
+                val ir = convIr(p, t.second, t.third, hr)
                 // 같은 IR 이면 그대로 (리버브 양만 바꿨을 때 등 — 새로 만들면 컨볼루션 기록이 지워져 딸깍 소리)
                 val last = lastIr
                 if (c === lastIrConv && last != null && last.size == ir.size && last.indices.all { last[it].contentEquals(ir[it]) }) return@collect
@@ -289,6 +290,7 @@ class EqService : Service() {
     }
 
     private fun spatialSetting() = combine(AppState.spatialOn, AppState.reverbOn, AppState.reverbAmount) { on, rv, amt -> Triple(on, rv, amt) }
+    private fun spatialHeadroom() = spatialSetting().map { (on, rv, amt) -> SpatialFx.headroomDb(on, rv, amt) }
 
     /** 크로스피드·리버브 (내장 모델, 앱 설정). off: 원음 비교 중 · 크로스피드 끄고 비교 중 */
     private fun applySpatial(c: ConvEngine, off: Boolean) {
@@ -300,9 +302,11 @@ class EqService : Service() {
     }
 
     /** 컨볼루션 IR: PEQ + 좌우 + 프리앰프 (비교 모드면 음량 맞춤 게인, 원음 쪽은 델타 IR).
-     *  크로스피드(+리버브)가 더해서 넘치는 건 ConvEngine 끝의 리미터가 맡음 (프리앰프를 미리 더 내리지 않음 → 음량 그대로) */
-    private fun convIr(p: com.ddalkkak.eq.model.Profile, compare: Boolean, bypass: Boolean): List<FloatArray> {
-        val pre = p.preamp
+     *  크로스피드(+리버브)를 쓰면 그게 더할 수 있는 만큼(headroom) 프리앰프를 더 내림 */
+    private fun convIr(p: com.ddalkkak.eq.model.Profile, compare: Boolean, bypass: Boolean,
+                       spatialHeadroomDb: Double = AppState.spatialHeadroomDb()): List<FloatArray> {
+        // 크로스피드를 쓰면 프리앰프를 더 내림 → 꺼짐 비교 음량도 그 프리앰프 기준으로
+        val pre = p.preamp - spatialHeadroomDb
         val off = if (compare) com.ddalkkak.eq.dsp.Eq.compareGains(com.ddalkkak.eq.dsp.Eq.loudnessOffsetDb(p.filters, pre, p.channels()))
             else 0.0 to 0.0
         if (compare && bypass) {
@@ -311,7 +315,7 @@ class EqService : Service() {
         }
         val fir = AppState.fir(p) ?: return com.ddalkkak.eq.dsp.Convolver.irFor(p.filters, pre + off.first, p.channels())
         // 사용자 FIR: (PEQ + 좌우 + 프리앰프 IR) * FIR, 또는 FIR 만이면 (좌우 IR) * FIR
-        val base = if (p.firOnly) com.ddalkkak.eq.dsp.Convolver.irFor(emptyList(), off.first, p.channels())
+        val base = if (p.firOnly) com.ddalkkak.eq.dsp.Convolver.irFor(emptyList(), off.first - spatialHeadroomDb, p.channels())
             else com.ddalkkak.eq.dsp.Convolver.irFor(p.filters, pre + off.first, p.channels())
         val g = Math.pow(10.0, p.firGainDb / 20).toFloat()
         return base.mapIndexed { c, h ->

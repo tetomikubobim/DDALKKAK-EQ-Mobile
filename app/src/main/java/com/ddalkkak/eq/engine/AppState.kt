@@ -88,6 +88,8 @@ object AppState {
     fun setSpatialOn(on: Boolean) { spatialBypass.value = false; _spatialOn.value = on; store.spatialOn = on }
     fun setReverbOn(on: Boolean) { _reverbOn.value = on; store.reverbOn = on }
     fun setReverbAmount(v: Double) { _reverbAmount.value = v; store.reverbAmount = v.toFloat() }
+    /** 지금 크로스피드(+리버브)가 프리앰프를 얼마나 더 내리는지 (컨볼루션에서만) */
+    fun spatialHeadroomDb(): Double = SpatialFx.headroomDb(_spatialOn.value, _reverbOn.value, _reverbAmount.value)
     private val _noCaptureApps = MutableStateFlow<Set<String>>(emptySet())
     val noCaptureApps: StateFlow<Set<String>> = _noCaptureApps.asStateFlow()
     val convInputRms = MutableStateFlow(0f)

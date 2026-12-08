@@ -41,6 +41,13 @@ object SpatialFx {
     /** 리버브가 실제로 걸리는지 (양 0% = 끔) */
     fun reverbActive(reverbOn: Boolean, amount: Double) = reverbOn && amount > 0.5
 
+    /** 크로스피드(+리버브)가 더할 수 있는 크기 → 컨볼루션 프리앰프를 그만큼 더 내림 */
+    fun headroomDb(on: Boolean, reverbOn: Boolean, amount: Double): Double {
+        val b = builtin ?: return 0.0
+        if (!on) return 0.0
+        return if (reverbActive(reverbOn, amount)) b.room.headroomDb(amount) else b.model.headroomDb
+    }
+
     /** 이 양의 리버브 FIR (fromL, fromR) — 약 0.1초 계산, 마지막 결과는 기억 */
     @Synchronized
     fun reverbIrs(amount: Double): Pair<List<FloatArray>, List<FloatArray>>? {

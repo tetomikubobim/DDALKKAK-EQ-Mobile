@@ -21,7 +21,8 @@ import kotlin.math.sqrt
  * - 캡처를 막아 둔 앱(allowAudioPlaybackCapture=false)은 캡처가 안 되므로 '재생 앱별 EQ'에서 제외해야 소리가 남
  * - 제외한 앱은 캡처에서도 빼서(excludeUid) 원래대로 들림
  * - HRTF 크로스피드(IIR, 좌우 섞기)·리버브(FIR)는 컨볼루션 앞에서: 캡처 → 크로스피드 (+ 리버브) → IR(PEQ·좌우·프리앰프) → 리미터 → 재생
- * - 크로스피드가 더하는 만큼 프리앰프를 미리 내리지 않고, 넘칠 때만 리미터(2ms 미리 보기, -1 dBFS)가 줄임
+ * - 크로스피드가 더할 수 있는 만큼(headroom) 프리앰프를 미리 내림 (EqService) → 음량이 바뀌지 않음.
+ *   리미터는 혹시 넘칠 때를 위한 안전장치일 뿐 (보통은 걸리지 않음)
  */
 class ConvEngine(private val ctx: Context, private val projection: MediaProjection) {
     private val fs = 48000
@@ -193,7 +194,7 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
                 if (gotSignal) outGain = minOf(1f, outGain + outStep)
                 outb[2 * i] *= outGain; outb[2 * i + 1] *= outGain
             }
-            limiter.process(outb, block)                                       // 크로스피드 등으로 넘칠 때만 줄임
+            limiter.process(outb, block)                                       // 안전장치: headroom 을 넘는 드문 경우에만
             for (i in outb.indices) outb[i] = outb[i].coerceIn(-1f, 1f)
             trk.write(outb, 0, outb.size, AudioTrack.WRITE_BLOCKING)
         }
