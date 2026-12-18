@@ -31,4 +31,5 @@
 - [DDALKKAK-EQ (PC)](https://github.com/tetomikubobim/DDALKKAK-EQ_Customization_AutoEQ_Tool) — 측정 · AutoEQ · 개인화 · 좌우 밸런스 보정을 하는 Windows 프로그램. 폰과 프로필을 주고받아요
 
 ## 라이선스
-MIT
+[GPLv3](LICENSE) — 이 코드를 넣은 앱을 배포하려면 그 앱도 GPLv3 로 소스를 공개해야 해요. 예외 · 이름 사용: [NOTICE](NOTICE.md)
+(v1.2.1 까지 공개한 버전은 MIT)

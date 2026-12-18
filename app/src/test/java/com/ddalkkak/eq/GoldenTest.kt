@@ -36,7 +36,7 @@ class GoldenTest {
 
     @Test fun balance() {
         val bals = g.getJSONArray("balances")
-        val f = geomspace(300.0, 18000.0, 240).filter { it in 700.0..14000.0 }
+        val f = geomspace(30.0, 18000.0, 320).filter { it in 40.0..14000.0 }
         for (i in 0 until bals.length()) {
             val b = bals.getJSONObject(i)
             val bands = b.getJSONObject("bands").let { o -> o.keys().asSequence().associateWith { o.getDouble(it) } }

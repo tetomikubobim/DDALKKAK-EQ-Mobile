@@ -53,7 +53,7 @@ fun BalanceScreen(modifier: Modifier, id: String, onBack: () -> Unit) {
     val startMode = remember {
         when {
             "10k" in p.balance -> "detail10"
-            p.balance.keys.any { it in listOf("2k", "3k", "6k") } || p.balance.isEmpty() -> "detail"
+            p.balance.keys.any { it in listOf("250", "700", "2k", "3k", "6k") } || p.balance.isEmpty() -> "detail"
             else -> "fast"
         }
     }
@@ -91,7 +91,7 @@ fun BalanceScreen(modifier: Modifier, id: String, onBack: () -> Unit) {
             })
             VSpace(6)
             Hint("모노 노이즈가 정가운데서 들리게 맞추고 '다음'. 왼쪽으로 쏠리면 오른쪽(+)으로. 큰 쪽을 깎기만 해서 클리핑은 없어요. " +
-                "10k 는 다시 낄 때마다 흔들리는 대역이라 선택이에요.")
+                "1k(채널 전체) 다음은 낮은 소리(250~700Hz)부터예요. 10k 는 다시 낄 때마다 흔들리는 대역이라 선택이에요.")
         }
 
         Card {

@@ -289,7 +289,7 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
             ActionRow("좌우 밸런스" + if (p.balanceEdited) " · 폰에서 고침" else if (p.balance.isNotEmpty()) " · PC 값" else "",
                 if (bch == null) "맞춘 값 없음 — 좌우 소리 크기를 대역별로 맞춰요" else
                 Balance.BANDS.filter { it.first in p.balance }.joinToString("  ") { (k, _) ->
-                    val v = p.balance.getValue(k); "$k " + (if (v > 0) "R" else if (v < 0) "L" else "") + "%.1f".format(kotlin.math.abs(v))
+                    val v = p.balance.getValue(k); (if ('k' in k) k else "${k}Hz") + " " + (if (v > 0) "R" else if (v < 0) "L" else "") + "%.1f".format(kotlin.math.abs(v))
                 }, onClick = onBalance)
             Divider()
             val rc = p.recipe
