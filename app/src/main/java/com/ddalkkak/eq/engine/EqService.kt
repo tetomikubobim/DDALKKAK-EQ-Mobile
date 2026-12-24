@@ -173,8 +173,8 @@ class EqService : Service() {
             }
         }
         scope.launch {
-            // 컨볼루션 IR: 프로필·비교 상태·DSP 프리앰프가 바뀌면 다시 만듦
-            combine(AppState.current(), AppState.compare, AppState.bypass, AppState.convRunning) { prof, cmp, byp, on ->
+            // 컨볼루션 IR: 프로필·비교 상태·DSP 프리앰프가 바뀌면 다시 만듦 (쉬는 중이면 EQ 없이)
+            combine(AppState.current().combine(AppState.autoPaused) { p, paused -> if (paused) p?.withoutEq() else p }, AppState.compare, AppState.bypass, AppState.convRunning) { prof, cmp, byp, on ->
                 if (on) Triple(prof, cmp, byp) else null
             }.combine(dspSetting()) { a, dsp -> a?.let { t -> Triple(t, t.first?.let(AppState::dspHeadroomDb) ?: 0.0, dsp) } }   // dsp 까지 넣어야 프리앰프가 같아도 DSP 값이 전해짐
             .distinctUntilChanged().collect { a ->
@@ -460,6 +460,8 @@ class EqService : Service() {
 
     @Synchronized
     private fun startConv(code: Int, data: Intent?) {
+        // 시작을 여러 번 눌러도 다시 열지 않음 (다시 열면 소리가 끊김)
+        if (data == null && conv?.direct == true && AppState.convRunning.value) return
         android.util.Log.i("EqService", "컨볼루션 시작 요청" + if (data == null) " (직접 캡처)" else "")
         stopConv(restarting = true)        // 새로 여는 중 → 크로스피드는 그대로
         try {
@@ -471,7 +473,7 @@ class EqService : Service() {
             if (!c.direct) c.onFirstSignal = { scope.launch { handOverPreConv() } }
             c.onLost = { why -> scope.launch { convLost(c, why) } }
             c.limiterOn = AppState.limiter.value
-            AppState.active?.let {
+            AppState.active?.let { if (AppState.autoPaused.value) it.withoutEq() else it }?.let {
                 c.setIr(convIr(it, AppState.compare.value, AppState.bypass.value))
                 applyTone(c, it, AppState.dspHeadroomDb(it), AppState.compare.value && AppState.bypass.value)
             }

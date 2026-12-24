@@ -43,8 +43,9 @@ fun DspGraph() {
     }
     val r = res
     val curves = if (r == null) emptyList() else listOfNotNull(
-        Curve(DspCurve.FREQ, r.same, C.Accent, 2.4f, false, if (r.cross == null) "DSP 곡선" else "같은 쪽 (왼→왼)"),
-        r.cross?.let { Curve(DspCurve.FREQ, it, C.Blue, 1.6f, true, "반대쪽으로 (왼→오)") })
+        r.cross?.let { Curve(DspCurve.FREQ, it, C.Blue.copy(alpha = 0.6f), 1.2f, true, "반대쪽으로 (왼→오)") },
+        r.cross?.let { Curve(DspCurve.FREQ, r.same, C.Gray, 1.2f, false, "같은 쪽 (왼→왼)") },
+        Curve(DspCurve.FREQ, r.center, C.Accent, 2.4f, false, if (r.cross == null) "DSP 곡선" else "가운데 소리 (보컬 등)")).reversed()
     Card {
         FrGraph(curves, Modifier.height(150.dp), span = 30.0)
         Row {
@@ -52,6 +53,6 @@ fun DspGraph() {
             Text("ⓘ", fontSize = 14.sp, color = C.Text2, modifier = Modifier.clickable { tip = !tip }.padding(horizontal = 8.dp, vertical = 4.dp))
         }
         if (tip) Hint("켠 DSP 만의 곡선이에요 (EQ 는 빼고). Bass Comp · Drive · 디에서는 소리에 따라 달라져서 여기엔 안 보여요. " +
-            "크로스피드는 두 곡선이 귀에서 합쳐져서, 가운데 소리의 음색은 그대로예요.")
+            "크로스피드를 켜면 굵은 선이 가운데 소리예요. 얇은 두 선은 왼쪽에만 있는 소리가 두 귀로 나뉘는 양이라, 내려간 만큼 다른 귀로 가요. 굵은 선이 1.6 kHz 근처에서 파이는 건 스피커 소리가 두 귀에 시간차로 닿을 때 생기는 것과 같아요.")
     }
 }

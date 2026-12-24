@@ -259,6 +259,10 @@ object AppState {
     }
 
     /** 출력 기기별 자동 전환이 켜져 있고, 이 프로필이 다른 기기(들)에만 연결돼 있으면 쉼 */
+    /** 지금 프로필이 연결된 기기 이름 ("Gemini II" 등, 쉬는 중 안내에) */
+    fun linkedDevices(): String = _deviceMap.value.filterValues { it == _activeId.value }.keys
+        .map { k -> k.substringAfter(':').ifBlank { deviceLabel(k) } }.distinct().sorted().joinToString(" · ")
+
     private fun pausedFor(id: String?): Boolean {
         if (!_autoSwitch.value || id == null) return false
         val keys = _deviceMap.value.filterValues { it == id }.keys

@@ -39,7 +39,7 @@ object Notifier {
         val act = PendingIntent.getService(ctx, if (on) 1 else 2,
             Intent(ctx, EqService::class.java).setAction(if (on) ACTION_STOP else ACTION_START), PendingIntent.FLAG_IMMUTABLE)
         val title = if (paused) "딸깍 EQ가 잠깐 쉬는 중이에요" else if (on) "딸깍 EQ가 켜져 있어요!" else "딸깍 EQ가 쉬는 중이에요"
-        val text = if (paused) "${AppState.output.value?.name ?: "이 기기"}용 프로필 없음"
+        val text = if (paused) "${AppState.output.value?.name ?: "이 기기"}용 프로필 없음" + (if (AppState.convRunning.value) " · DSP 만 걸려요" else "")
             else if (on) profile else "쿨쿨… 켜려면 '켜기'"
         val b = Notification.Builder(ctx, ch)
             .setSmallIcon(R.drawable.ic_stat_face)

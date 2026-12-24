@@ -50,6 +50,9 @@ data class Profile(
     /** PC 에서 받은 그대로의 만드는 법 ('PC 값으로' 되돌릴 때) */
     val recipePc: com.ddalkkak.eq.tune.Recipe? = null,
 ) {
+    /** 쉬는 중(지금 출력이 다른 기기)에 컨볼루션을 직접 켰을 때 거는 것: EQ · 좌우 · 프리앰프 없이 DSP 만 */
+    fun withoutEq(): Profile = Profile(id = "", name = name)
+
     val hasChannelEq: Boolean get() = filtersL.isNotEmpty() || filtersR.isNotEmpty() ||
         kotlin.math.abs(gainL) >= 0.05 || kotlin.math.abs(gainR) >= 0.05
     val hasFir: Boolean get() = firName.isNotEmpty()

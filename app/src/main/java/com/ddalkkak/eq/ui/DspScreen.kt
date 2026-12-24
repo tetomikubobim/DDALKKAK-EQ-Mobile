@@ -64,12 +64,19 @@ private fun ConvNeededCard() {
     val mode by AppState.attachMode.collectAsState()
     var msg by remember { mutableStateOf("") }
     val withConv = rememberDspStarter { msg = it }
+    val paused by AppState.autoPaused.collectAsState()
+    val enabled by AppState.enabled.collectAsState()
+    var starting by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(starting) { if (starting) { kotlinx.coroutines.delay(4000); starting = false } }
     if (convOn) return
+    val auto = mode == "conv" && enabled && paused && PrivAudio.granted(LocalContext.current)
     Card {
         Text("DSP 는 컨볼루션 모드에서만 걸려요", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         Hint(if (mode == "conv") "지금은 컨볼루션이 꺼져 있어요." else "지금은 일반 EQ 모드예요.")
+        if (enabled && paused) Hint("지금 출력에 맞는 프로필이 없어서 EQ 가 쉬는 중이에요. " +
+            (if (auto) "${AppState.linkedDevices().ifBlank { "프로필을 연결한 기기" }} 을(를) 연결하면 저절로 켜져요. " else "") + "지금 켜면 EQ 없이 DSP 만 걸려요.", C.Orange)
         VSpace(6)
-        OutlinedButton({ withConv { msg = "" } }) { Text(if (mode == "conv") "컨볼루션 시작" else "컨볼루션 모드로 바꾸기", color = C.Accent) }
+        OutlinedButton({ withConv { msg = ""; starting = true } }, enabled = !starting) { Text(if (starting) "켜는 중…" else if (mode == "conv") "컨볼루션 시작" else "컨볼루션 모드로 바꾸기", color = C.Accent) }
         if (msg.isNotEmpty()) Hint(msg, C.Red)
     }
 }

@@ -33,6 +33,7 @@ fun homeStatus(s: HomeState, label: (String) -> String = { it }): Pair<String, T
         !s.enabled -> return "꺼짐" to Tone.OFF
         s.profile == null -> return "고른 프로필이 없어서 소리를 바꾸지 않아요" to Tone.WARN
         !s.processing -> return "설정에서 '오디오 처리'가 꺼져 있어서 소리를 바꾸지 않아요 (다른 EQ 앱에 양보 중)" to Tone.WARN
+        s.paused && s.convRunning -> return "DSP 만 걸려요 — '${s.profile}' 은(는) 다른 기기에 연결된 프로필이라 EQ 는 쉬어요 (지금 출력: ${s.output ?: "-"})" to Tone.WARN
         s.paused -> return "쉬는 중 — '${s.profile}' 은(는) 다른 기기에 연결된 프로필이에요 (지금 출력: ${s.output ?: "-"})" to Tone.WARN
         !s.running -> return if (s.startFailed) "시작하지 못했어요. 껐다가 다시 켜 주세요" to Tone.WARN else "시작하는 중…" to Tone.WAIT
         s.original -> return "원음을 듣는 중이에요 (비교)" to Tone.WARN

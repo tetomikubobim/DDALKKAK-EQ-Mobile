@@ -18,11 +18,21 @@ object DspCurve {
     /** 반대쪽이 이보다 작으면 없는 것 (PC CROSS_FLOOR) */
     private const val FLOOR = -60.0
 
-    /** same: 왼→왼, cross: 왼→오 (좌우를 섞는 것이 없으면 null) */
-    class Result(val same: DoubleArray, val cross: DoubleArray?)
+    /** center: 좌우에 똑같이 든 소리(보컬 등)가 한쪽 귀에 닿는 것, same: 왼→왼, cross: 왼→오 (좌우를 섞는 것이 없으면 null, 그때 center = same) */
+    class Result(val center: DoubleArray, val same: DoubleArray, val cross: DoubleArray?)
 
     fun measure(vital: VitalSettings?, model: SpatialModel?, reverb: Pair<List<FloatArray>, List<FloatArray>>? = null): Result {
-        val x = FloatArray(2 * N).also { it[0] = 1f }
+        // 울림은 주파수마다 촘촘히 오르내려서 1/6 옥타브로 고르게, 나머지는 그 주파수 그대로
+        val smooth = reverb != null && model != null
+        val x = run(vital, model, reverb, 0f)
+        val same = db(x, 0, smooth)
+        val cross = db(x, 1, smooth).takeIf { c -> c.max() > FLOOR } ?: return Result(same, same, null)
+        return Result(db(run(vital, model, reverb, 1f), 0, smooth), same, cross)
+    }
+
+    /** 왼쪽 임펄스 1 · 오른쪽 임펄스 right 를 통과시킴 */
+    private fun run(vital: VitalSettings?, model: SpatialModel?, reverb: Pair<List<FloatArray>, List<FloatArray>>?, right: Float): FloatArray {
+        val x = FloatArray(2 * N).also { it[0] = 1f; it[1] = right }
         if (vital != null) VitalProcessor(vital.copy(drive = 0.0, bassComp = 0.0), gainDb = Vital.trimDb(vital)).process(x, N)
         if (model != null) {
             val dry = x.copyOf()
@@ -37,10 +47,7 @@ object DspCurve {
                 }
             }
         }
-        // 울림은 주파수마다 촘촘히 오르내려서 1/6 옥타브로 고르게, 나머지는 그 주파수 그대로
-        val same = db(x, 0, reverb != null && model != null)
-        val cross = db(x, 1, reverb != null && model != null)
-        return Result(same, cross.takeIf { c -> c.max() > FLOOR })
+        return x
     }
 
     private fun db(x: FloatArray, ch: Int, smooth: Boolean): DoubleArray {

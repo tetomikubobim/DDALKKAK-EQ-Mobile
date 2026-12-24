@@ -45,7 +45,7 @@ fun SpatialCard() {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("HRTF 크로스피드", fontSize = 16.sp)
-                Hint("앞 ±${"%.0f".format(SpatialFx.angle)}° 스피커로 듣는 느낌 · 음색은 그대로")
+                Hint("앞 ±${"%.0f".format(SpatialFx.angle)}° 스피커로 듣는 느낌")
             }
             Switch(spatialOn, { setOn(it) }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
         }
@@ -60,7 +60,7 @@ fun SpatialCard() {
         VSpace(6)
         More {
             Hint("5128 머리 측정 HRTF 로 만든 크로스피드예요. 헤드폰 측정·EQ 와 상관없는 고정 필터라 어떤 프로필에서든 똑같이 걸려요. " +
-                "켜도 가운데 소리의 음색·크기는 그대로예요. 리버브는 작은 방의 짧은 울림이에요 (켜도 음색은 그대로 맞춤). " +
+                "스피커로 들을 때와 비슷하게 바뀌어요: 가운데 소리는 거의 그대로지만 1.6 kHz 근처가 좁게 파이고, 좌우로 넓게 퍼진 소리는 중저음이 조금 얇아져요. 리버브는 작은 방의 짧은 울림이에요. " +
                 "좌우 소리를 섞어야 해서 컨볼루션 모드에서만 걸려요.")
         }
         if (convMsg.isNotEmpty()) Hint(convMsg, C.Red)

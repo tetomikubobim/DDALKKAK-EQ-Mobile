@@ -20,6 +20,7 @@ class HomeStatusTest {
         check(Tone.WARN, "프로필이 없어서", yt.copy(profile = null))
         check(Tone.WARN, "오디오 처리", yt.copy(processing = false))
         check(Tone.WARN, "쉬는 중", yt.copy(paused = true))
+        check(Tone.WARN, "DSP 만 걸려요", yt.copy(paused = true, mode = "conv", convRunning = true))
         check(Tone.WAIT, "시작하는 중", yt.copy(running = false))
         check(Tone.WARN, "시작하지 못했어요", yt.copy(running = false, startFailed = true))
         check(Tone.WARN, "원음", yt.copy(original = true))
