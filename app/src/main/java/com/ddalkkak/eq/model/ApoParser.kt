@@ -16,9 +16,9 @@ object ApoParser {
                       val gainL: Double = 0.0, val gainR: Double = 0.0)
 
     private val FILTER = Regex(
-        """^\s*Filter\s*\d*\s*:\s*(ON|OFF)\s+(\w+)\s+Fc\s+([\d.]+)\s*Hz(?:\s+Gain\s+(-?[\d.]+)\s*dB)?(?:\s+Q\s+([\d.]+))?""",
+        """^\s*Filter\s*\d*\s*:\s*(ON|OFF)\s+(\w+)\s+Fc\s+([\d.]+)\s*Hz(?:\s+Gain\s+([+-]?[\d.]+)\s*dB)?(?:\s+Q\s+([\d.]+))?""",
         RegexOption.IGNORE_CASE)
-    private val PREAMP = Regex("""^\s*Preamp\s*:\s*(-?[\d.]+)\s*dB""", RegexOption.IGNORE_CASE)
+    private val PREAMP = Regex("""^\s*Preamp\s*:\s*([+-]?[\d.]+)\s*dB""", RegexOption.IGNORE_CASE)
     private val CHANNEL = Regex("""^\s*Channel\s*:\s*(.+)$""", RegexOption.IGNORE_CASE)
 
     fun parse(text: String): Result {
@@ -41,7 +41,7 @@ object ApoParser {
                 return@let
             }
             PREAMP.find(line)?.let { m ->
-                val v = m.groupValues[1].toDouble()
+                val v = m.groupValues[1].toDoubleOrNull() ?: 0.0
                 when (ch) { "all" -> preamp = (preamp ?: 0.0) + v; "L" -> gL += v; "R" -> gR += v }
             }
             val m = FILTER.find(line) ?: continue
@@ -55,7 +55,7 @@ object ApoParser {
             val gain = m.groupValues[4].toDoubleOrNull()
             if (type == null || gain == null) { skipped++; continue }
             val q = m.groupValues[5].toDoubleOrNull() ?: if (type == FilterType.PK) { skipped++; continue } else 0.71
-            val fc = m.groupValues[3].toDouble()
+            val fc = m.groupValues[3].toDoubleOrNull() ?: 0.0
             if (fc !in 10.0..22000.0 || q <= 0) { skipped++; continue }
             val f = Filter(type, fc, gain, q, enabled = m.groupValues[1].equals("ON", true))
             when (ch) { "L" -> outL += f; "R" -> outR += f; else -> out += f }

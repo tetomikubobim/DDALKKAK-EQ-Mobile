@@ -73,4 +73,18 @@ class LimiterTest {
         run(lim, x)
         assertEquals(1f, lim.gain, 0f)
     }
+
+    /** 컨볼루션 설정 (0 dBFS): 0 을 넘지 않는 소리는 피크가 -1 dBFS 를 넘어도 그대로. 끄면 넘는 소리도 늦추기만 */
+    @Test fun fullScaleAndOff() {
+        val n = 24000
+        for ((amp, on) in listOf(0.9886 to true, 1.8 to false)) {
+            val lim = Limiter(ceiling = 1f).also { it.enabled = on }
+            val x = FloatArray(2 * n) { i -> (amp * sin(2 * Math.PI * 100 * (i / 2) / 48000)).toFloat() }
+            val y = run(lim, x)
+            for (i in lim.latency until n) assertEquals(x[2 * (i - lim.latency)], y[2 * i], 0f)
+        }
+        val lim = Limiter(ceiling = 1f)
+        val y = run(lim, FloatArray(2 * n) { i -> (1.8 * sin(2 * Math.PI * 100 * (i / 2) / 48000)).toFloat() })
+        assertTrue(y.all { abs(it) <= 1f + 1e-6f })
+    }
 }

@@ -80,6 +80,9 @@ class TestPlayer {
         }
     }
 
+    /** 멈췄던 소리를 처음부터 다시 (소리 · 필터는 그대로) */
+    fun restart() { synchronized(lock) { pos = 0 }; start() }
+
     fun start() {
         if (running) return
         val minBuf = AudioTrack.getMinBufferSize(fs, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_FLOAT)

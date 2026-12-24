@@ -52,6 +52,8 @@ import com.ddalkkak.eq.tune.Squig
 import com.ddalkkak.eq.tune.TargetSpec
 import com.ddalkkak.eq.tune.Targets
 import com.ddalkkak.eq.tune.TuneHub
+import androidx.compose.runtime.DisposableEffect
+import com.ddalkkak.eq.engine.Refit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -75,7 +77,7 @@ fun SquigScreen(modifier: Modifier, onBack: () -> Unit, onUse: (TuneHub.Measured
     var msg by remember { mutableStateOf<Pair<String, Color>?>(null) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) { while (true) { version = idx.version; if (idx.finished) break; delay(500) } }
+    LaunchedEffect(Unit) { while (true) { version = idx.version; delay(500) } }
     LaunchedEffect(query, version, rigF) {
         delay(200)
         val q = query
@@ -320,21 +322,12 @@ fun TuneScreen(modifier: Modifier, id: String, onBack: () -> Unit, onChangeMeasu
     val profiles by AppState.profiles.collectAsState()
     val p = profiles.firstOrNull { it.id == id }
     val r = p?.recipe ?: run { LaunchedEffect(Unit) { onBack() }; return }
-    var busy by remember { mutableStateOf(false) }
-    var note by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-
-    fun apply(n: Recipe, refit: Boolean) {
-        if (!refit) { AppState.upsert(n.applyTo(p)); return }
-        busy = true
-        scope.launch {
-            val (fr, res) = withContext(Dispatchers.Default) { n.fit() }
-            val cur = AppState.profiles.value.firstOrNull { it.id == id } ?: return@launch
-            AppState.upsert(fr.applyTo(cur))
-            note = "AutoEQ: 오차 %.2f → %.2f dB · 필터 %d개".format(res.errorBefore, res.errorAfter, res.filters.size)
-            busy = false
-        }
-    }
+    val wants by Refit.want.collectAsState()
+    val notes by Refit.notes.collectAsState()
+    val busy = id in wants
+    val w = wants[id] ?: r            // 맞추는 중이면 방금 바꾼 설정을 보여 줌
+    DisposableEffect(id) { onDispose { Refit.clearNote(id) } }
+    fun change(f: (Recipe) -> Recipe) = Refit.request(id, f)
 
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         BackTitle("타겟 · AutoEQ", onBack)
@@ -343,7 +336,7 @@ fun TuneScreen(modifier: Modifier, id: String, onBack: () -> Unit, onChangeMeasu
             val curves = remember(p, C.dark) { profileCurves(p) }
             FrGraph(curves); Legend(curves)
             if (busy) Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.padding(end = 8.dp), color = C.Accent); Hint("맞추는 중…") }
-            note?.let { Hint(it) }
+            notes[id]?.let { Hint(it, if (it.startsWith("⚠")) C.Red else C.Text2) }
             if (r.deviceFit == null) Hint("⚠ 타겟을 바꿔서 AutoEQ 를 다시 해야 해요.", C.Orange)
             else if (r.fitNeedsPrefRefit()) Hint("취향 저음이 바뀌어서 AutoEQ 를 다시 하면 극저역 한도가 맞춰져요.", C.Orange)
             if (!r.matches(p.filters)) Hint("⚠ 필터를 직접 고친 상태예요. 다시 맞추면 고친 값은 덮어써져요.", C.Orange)
@@ -351,23 +344,23 @@ fun TuneScreen(modifier: Modifier, id: String, onBack: () -> Unit, onChangeMeasu
         SectionLabel("타겟 (${r.rig} · ${Targets.KIND_LABELS[r.kind] ?: r.kind})")
         Card {
             val list = TuneHub.list(ctx, r.rig, r.kind)
-            val cur = list.firstOrNull { it.name == r.target.name }
-            TargetPicker(list, cur) { s -> apply(TuneHub.withTarget(ctx, r, s), refit = true) }
-            if (cur == null) Hint("지금 타겟: ${r.target.name} (PC 에서 받은 타겟)")
-            if (!r.target.tiltLocked) TiltSlider(r.tilt) { t -> apply(r.copy(tilt = t), refit = true) }
-            if (r.channels.size > 1) {
+            val cur = list.firstOrNull { it.name == w.target.name }
+            TargetPicker(list, cur) { s -> change { TuneHub.withTarget(ctx, it, s) } }
+            if (cur == null) Hint("지금 타겟: ${w.target.name} (PC 에서 받은 타겟)")
+            if (!w.target.tiltLocked) TiltSlider(w.tilt) { t -> change { it.copy(tilt = t) } }
+            if (w.channels.size > 1) {
                 VSpace(6)
-                Segmented(listOf("-1" to "L·R 평균", "0" to "L 만", "1" to "R 만"), r.measPick.toString(), { k ->
-                    apply(r.copy(measPick = k.toInt()), refit = true)
+                Segmented(listOf("-1" to "L·R 평균", "0" to "L 만", "1" to "R 만"), w.measPick.toString(), { k ->
+                    change { it.copy(measPick = k.toInt()) }
                 })
             }
             TextButton(onChangeMeasurement) { Text("측정 바꾸기 (Squiglink · 파일)", color = C.Accent) }
         }
         SectionLabel("AutoEQ")
         Card {
-            AutoEqEditor(r.autoeq) { s -> apply(r.copy(autoeq = s), refit = true) }
+            AutoEqEditor(w.autoeq) { s -> change { it.copy(autoeq = s) } }
             VSpace(6)
-            OutlinedButton({ apply(r, refit = true) }, enabled = !busy) { Text("AutoEQ 다시", color = C.Accent) }
+            OutlinedButton({ change { it } }, enabled = !busy) { Text("AutoEQ 다시", color = C.Accent) }
         }
         VSpace(24)
     }

@@ -27,6 +27,8 @@ dsp/     Biquad(RBJ) · Eq(프리앰프·비교 음량) · Balance(좌우 피팅
 model/   Profile(PC 묶음 → 프로필) · Store(파일·설정) · Backup(zip 백업·복원)
 link/    LinkClient (QR 파싱 · UDP 찾기 · HTTP 받기)
 engine/  EqEngine(DynamicsProcessing) · EqService(포그라운드) · AppState · NoisePlayer(좌우 밸런스 노이즈) · Updater(GitHub 릴리스)
-ui/      Compose 화면 (EQ · 프로필 · 설정(PC 연결 · 백업 · 업데이트) · 좌우 밸런스)
+         ConvEngine(재생 캡처 → 컨볼루션) · CaptureWatch(캡처를 막는 앱 가려내기) · Refit(타겟 · AutoEQ 다시 맞추기)
+         PrivAudio(직접 캡처: 셸 권한으로 소리 길을 돌림) · DirectStart(그 권한을 재부팅 뒤 스스로 다시 켜기) · SelfAdb(이 폰의 adbd 에 접속)
+ui/      Compose 화면 (EQ · 프로필 · 설정(PC 연결 · 백업 · 업데이트) · 좌우 밸런스) · HomeStatus(홈의 적용 상태 문구)
 ```
 연동 형식·계산 약속: PC 저장소 `docs/mobile/protocol.md`

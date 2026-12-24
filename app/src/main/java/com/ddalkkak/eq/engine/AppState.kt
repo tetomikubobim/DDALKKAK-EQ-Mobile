@@ -58,6 +58,10 @@ object AppState {
     val excludedApps: StateFlow<Set<String>> = _excludedApps.asStateFlow()
     private val _seenApps = MutableStateFlow<Map<String, Long>>(emptyMap())
     val seenApps: StateFlow<Map<String, Long>> = _seenApps.asStateFlow()
+    /** 한 번에 1분 넘게 소리를 낸 앱 */
+    private val _longApps = MutableStateFlow<Set<String>>(emptySet())
+    val longApps: StateFlow<Set<String>> = _longApps.asStateFlow()
+    fun markLong(pkgs: Set<String>) { if (!_longApps.value.containsAll(pkgs)) { _longApps.value += pkgs; store.longApps = _longApps.value } }
     /** 서비스가 보는 지금 재생 세션 → 패키지, 그중 EQ 를 붙인 세션 */
     val liveSessions = MutableStateFlow<Map<Int, String>>(emptyMap())
     /** 지금 소리를 내고 있는(재생 중) 미디어 앱 패키지 */
@@ -65,11 +69,16 @@ object AppState {
     val attachedSessions = MutableStateFlow<Set<Int>>(emptySet())
     private val _pairing = MutableStateFlow<Pairing?>(null)
     val pairing: StateFlow<Pairing?> = _pairing.asStateFlow()
+    private val _remoteOn = MutableStateFlow(true)
+    val remoteOn: StateFlow<Boolean> = _remoteOn.asStateFlow()
+    fun setRemoteOn(on: Boolean) { _remoteOn.value = on; store.remoteOn = on }
     /** 서비스가 붙인 세션 수 (화면 표시용) */
     val sessionCount = MutableStateFlow(0)
     val serviceRunning = MutableStateFlow(false)
     /** 컨볼루션 모드가 지금 동작 중인지 (캡처 동의를 받아 시작했을 때만) · 캡처 입력 크기 (진단) */
     val convRunning = MutableStateFlow(false)
+    /** 컨볼루션이 직접 캡처(PrivAudio)로 도는 중: 캡처를 막는 앱도 걸림 */
+    val directCapture = MutableStateFlow(false)
     /** 크로스피드 잠깐 끄고 비교 (설정은 그대로, 프리앰프도 그대로라 음량이 맞음) */
     val spatialBypass = MutableStateFlow(false)
     // 크로스피드 · 리버브 (앱 설정, 프로필과 따로)
@@ -85,11 +94,45 @@ object AppState {
     val theme: StateFlow<String> = _theme.asStateFlow()
     fun setTheme(v: String) { _theme.value = v; store.theme = v }
 
+    /** 홈의 첫 사용 안내 (프로필 → 켜기 → 재생)를 끝냈는지 */
+    private val _guideDone = MutableStateFlow(true)
+    val guideDone: StateFlow<Boolean> = _guideDone.asStateFlow()
+    fun finishGuide() { _guideDone.value = true; store.guideDone = true }
+
     fun setSpatialOn(on: Boolean) { spatialBypass.value = false; _spatialOn.value = on; store.spatialOn = on }
+    /** 컨볼루션이 멈춤: DSP 도 다 끔. 사용자가 켜 둔 것은 기억해서, 저절로 이어질 때(직접 캡처) 되돌림 */
+    fun suspendDsp() { spatialBypass.value = false; _spatialOn.value = false; vitalBypass.value = false; _vitalOn.value = false; _deesserOn.value = false }
+    fun resumeDsp() { if (store.spatialOn) _spatialOn.value = true; if (store.vitalOn) _vitalOn.value = true; if (store.deesserOn) _deesserOn.value = true }
     fun setReverbOn(on: Boolean) { _reverbOn.value = on; store.reverbOn = on }
     fun setReverbAmount(v: Double) { _reverbAmount.value = v; store.reverbAmount = v.toFloat() }
     /** 지금 크로스피드(+리버브)가 프리앰프를 얼마나 더 내리는지 (컨볼루션에서만) */
     fun spatialHeadroomDb(): Double = SpatialFx.headroomDb(_spatialOn.value, _reverbOn.value, _reverbAmount.value)
+
+    // ----- Vital DSP (앱 설정, 프로필과 따로) -----
+    private val _vitalOn = MutableStateFlow(false)
+    val vitalOn: StateFlow<Boolean> = _vitalOn.asStateFlow()
+    private val _vital = MutableStateFlow(com.ddalkkak.eq.dsp.VitalSettings())
+    val vital: StateFlow<com.ddalkkak.eq.dsp.VitalSettings> = _vital.asStateFlow()
+    /** 잠깐 빼고 비교 (프리앰프는 그대로라 같은 크기로 들림) */
+    val vitalBypass = MutableStateFlow(false)
+    fun setVitalOn(on: Boolean) { vitalBypass.value = false; _vitalOn.value = on; store.vitalOn = on }
+    fun setVital(v: com.ddalkkak.eq.dsp.VitalSettings) { val c = v.clean(); if (c != _vital.value) { _vital.value = c; store.vital = c } }
+
+    // ----- 디에서 (앱 설정). 줄이기만 해서 프리앰프는 안 바뀜 -----
+    private val _deesserOn = MutableStateFlow(false)
+    val deesserOn: StateFlow<Boolean> = _deesserOn.asStateFlow()
+    private val _deesser = MutableStateFlow(com.ddalkkak.eq.dsp.DeEsserSettings())
+    val deesser: StateFlow<com.ddalkkak.eq.dsp.DeEsserSettings> = _deesser.asStateFlow()
+    fun setDeesserOn(on: Boolean) { _deesserOn.value = on; store.deesserOn = on }
+    fun setDeesser(v: com.ddalkkak.eq.dsp.DeEsserSettings) { val c = v.clean(); if (c != _deesser.value) { _deesser.value = c; store.deesser = c } }
+
+    /** 크로스피드 · 리버브 · Vital DSP 가 이 프로필의 프리앰프를 모두 얼마나 더 내리는지 (컨볼루션에서만) */
+    fun dspHeadroomDb(p: Profile): Double {
+        val sp = spatialHeadroomDb()
+        if (!_vitalOn.value) return sp
+        val fir = fir(p)
+        return sp + com.ddalkkak.eq.dsp.Vital.headroomDb(_vital.value, p.curvesDb(fir, com.ddalkkak.eq.dsp.Eq.PREAMP_GRID), p.appliedPreamp(fir) - sp)
+    }
     private val _noCaptureApps = MutableStateFlow<Set<String>>(emptySet())
     val noCaptureApps: StateFlow<Set<String>> = _noCaptureApps.asStateFlow()
     val convInputRms = MutableStateFlow(0f)
@@ -115,6 +158,7 @@ object AppState {
         store = Store(app)
         SpatialFx.load(app)
         loadFromStore()
+        Thread({ runCatching { store.dropUnusedIrs() } }, "cleanup").start()
         val am = app.getSystemService(AudioManager::class.java)
         val main = Handler(Looper.getMainLooper())
         // 기기 연결·해제 + 출력 경로 변경(블루투스 ↔ 폰 스피커, 블루투스 기기끼리 바꾸기 등). 경로는 조금 늦게 바뀌어서 한 번 더 확인
@@ -154,9 +198,17 @@ object AppState {
         _seenApps.value = store.seenApps
         _noCaptureApps.value = store.noCaptureApps
         _pairing.value = store.pairing
+        _remoteOn.value = store.remoteOn
         _autoUpdate.value = store.autoUpdate
         _spatialOn.value = false                  // 캡처는 앱을 다시 켜면 끊겨 있으므로 크로스피드도 꺼진 채로 시작
+        _vitalOn.value = false
+        vitalBypass.value = false
+        _vital.value = store.vital
+        _deesserOn.value = false
+        _deesser.value = store.deesser
+        _longApps.value = store.longApps
         _theme.value = store.theme
+        _guideDone.value = store.guideDone
         _reverbOn.value = store.reverbOn
         _reverbAmount.value = store.reverbAmount.toDouble().takeIf { it >= 0 } ?: SpatialFx.defaultAmount
     }
@@ -185,8 +237,13 @@ object AppState {
     // ----- 프로필 -----
     fun upsert(p: Profile) {
         store.save(p)
+        val isNew = _profiles.value.none { it.id == p.id }
         _profiles.value = (_profiles.value.filter { it.id != p.id } + p).sortedBy { it.name }
+        if (isNew && _activeId.value == null) setActive(p.id)       // 쓰는 프로필이 없을 때 만든 건 바로 사용
     }
+
+    /** 지금 저장된 프로필을 고침 (그사이 지워졌으면 아무것도 안 함) */
+    fun update(id: String, change: (Profile) -> Profile) { _profiles.value.firstOrNull { it.id == id }?.let { upsert(change(it)) } }
 
     fun delete(p: Profile) {
         store.delete(p)
@@ -218,8 +275,9 @@ object AppState {
         _enabled.value = on
         store.enabled = on
         if (!on) { compare.value = false; bypass.value = false }
-        if (on) startService() else app.stopService(Intent(app, EqService::class.java))
         Notifier.showOff(app, !on)          // 꺼지면 '쉬는 중' 알림 (켜짐 알림은 서비스가)
+        // 막 켠 서비스가 아직 뜨는 중이면 멈추지 않고 둠 → 뜨고 나서 꺼진 걸 보고 스스로 끝냄 (EqService.onStartCommand)
+        if (on) startService() else if (!starting) app.stopService(Intent(app, EqService::class.java))
         EqTileService.refresh(app)
     }
 
@@ -253,14 +311,27 @@ object AppState {
         store.excludedApps = _excludedApps.value
     }
 
-    fun markNoCapture(pkg: String, no: Boolean) {
+    /** 이번 컨볼루션 동안만 캡처에서 뺀 앱 (저장 안 함) */
+    private val tempNoCapture = HashSet<String>()
+
+    @Synchronized
+    fun markNoCapture(pkg: String, no: Boolean, keep: Boolean = true) {
+        if (no && !keep) tempNoCapture += pkg else tempNoCapture -= pkg
         _noCaptureApps.value = if (no) _noCaptureApps.value + pkg else _noCaptureApps.value - pkg
-        store.noCaptureApps = _noCaptureApps.value
+        store.noCaptureApps = _noCaptureApps.value - tempNoCapture
+    }
+
+    @Synchronized
+    fun forgetTempNoCapture() {
+        if (tempNoCapture.isEmpty()) return
+        _noCaptureApps.value = _noCaptureApps.value - tempNoCapture
+        tempNoCapture.clear()
     }
 
     fun forgetApp(pkg: String) {
         _seenApps.value = _seenApps.value - pkg
         store.seenApps = _seenApps.value
+        _longApps.value -= pkg; store.longApps = _longApps.value
         setAppExcluded(pkg, false)
     }
 
@@ -354,7 +425,7 @@ object AppState {
 
     /** 복제본은 폰 프리셋 (PC 에서 다시 받아도 안 덮어씀). 그래프용 측정치·타겟은 그대로. */
     fun duplicate(src: Profile, name: String): Profile {
-        val p = src.copy(id = newLocalId(), name = name, pcId = null, pcCreated = null, filtersFromPc = emptyList(),
+        val p = src.copy(id = newLocalId(), name = name, pcId = null, pcCreated = null, pcName = null, filtersFromPc = emptyList(),
             balancePc = emptyMap(), pcL = null, pcR = null, irRates = emptyList(), recipePc = null)
         if (src.hasFir) runCatching { store.firFile(src.id).copyTo(store.firFile(p.id), overwrite = true) }
         upsert(p)
@@ -367,10 +438,15 @@ object AppState {
         store.pairing = p
     }
 
-    /** 받은 묶음 저장. 같은 프로필이 있으면 덮어씀 (폰에서 고친 내용은 호출 전에 확인). */
-    fun importReceived(r: LinkClient.Received): Profile {
-        val p = Profile.fromBundle(r.bundle, r.pairing.pcId)
-        for ((rate, bytes) in r.irs) store.irFile(p.id, rate).writeBytes(bytes)
+    /**
+     * 받은 묶음 저장. 같은 프로필이 있으면 덮어씀 (폰에서 고친 내용은 호출 전에 확인).
+     * keepExtras: 폰에서 더한 것(L·R 필터 · 채널 게인 · FIR · 직접 정한 프리앰프 · 바꾼 이름)은 남김
+     */
+    fun importReceived(r: LinkClient.Received, keepExtras: Boolean = true): Profile {
+        val got = Profile.fromBundle(r.bundle, r.pairing.pcId, _profiles.value)
+        val old = _profiles.value.firstOrNull { it.id == got.id }
+        val p = if (old != null && keepExtras) old.keepExtrasIn(got) else got
+        if (old != null && old.hasFir && !p.hasFir) dropFirFile(p.id)
         upsert(p)
         setPairing(r.pairing)
         if (_activeId.value == null) setActive(p.id)
@@ -410,13 +486,35 @@ object AppState {
         return lines.joinToString(". ")
     }
 
+    private fun dropFirFile(id: String) {
+        store.firFile(id).delete()
+        synchronized(this) { firCache.remove(id) }
+    }
+
     fun removeFir(p: Profile) {
-        store.firFile(p.id).delete()
-        synchronized(this) { firCache.remove(p.id) }
+        dropFirFile(p.id)
         upsert(p.copy(firName = "", firRev = 0, firGainDb = 0.0))
     }
 
+    /** 서비스를 시작시켰고 아직 startForeground 를 부르기 전. 이 사이에 stopService 를 부르면 시스템이 앱을 강제 종료함 */
+    @Volatile private var starting = false
+
+    /** 서비스가 포그라운드로 뜸 */
+    fun serviceReady() { starting = false }
+
     private fun startService() {
-        ContextCompat.startForegroundService(app, Intent(app, EqService::class.java))
+        starting = true
+        try {
+            ContextCompat.startForegroundService(app, Intent(app, EqService::class.java))
+        } catch (e: Exception) {
+            // 백그라운드에서는 시작이 거부될 수 있음 (안드로이드 12+) → 앱을 열 때 ensureService 로 다시
+            starting = false
+            android.util.Log.e("AppState", "서비스 시작 거부", e)
+            logSession("(서비스)", 0, "열림", "시작 거부됨: ${e.javaClass.simpleName}")
+            Notifier.showOff(app, true)
+        }
     }
+
+    /** 앱을 열 때: 켜져 있어야 하는데 서비스가 죽어 있으면 다시 시작 */
+    fun ensureService() { if (_enabled.value && !serviceRunning.value && !starting) startService() }
 }

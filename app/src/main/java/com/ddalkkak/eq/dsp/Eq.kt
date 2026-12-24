@@ -43,16 +43,20 @@ object Eq {
 
     fun kWeightDb(f: Double): Double = K_SOS_48K.sumOf { Biquad.coeffsDb(it, f) }
 
-    private val LM_W: DoubleArray = DoubleArray(LM_F.size) { 10.0.pow((kWeightDb(LM_F[it]) + musicDb(LM_F[it])) / 10) }
+    internal val LM_W: DoubleArray = DoubleArray(LM_F.size) { 10.0.pow((kWeightDb(LM_F[it]) + musicDb(LM_F[it])) / 10) }
 
-    /** EQ(프리앰프·좌우 포함)를 켠 소리가 원음보다 체감상 몇 dB 큰지 (보통 음수). */
-    fun loudnessOffsetDb(filters: List<Filter>, preamp: Double, channels: Pair<ChannelEq, ChannelEq>? = null): Double {
+    /** EQ(프리앰프·좌우 포함)를 켠 소리가 원음보다 체감상 몇 dB 큰지 (보통 음수). firDb: 사용자 FIR 의 L · R 크기 응답 (LM_F 에서) */
+    fun loudnessOffsetDb(filters: List<Filter>, preamp: Double, channels: Pair<ChannelEq, ChannelEq>? = null,
+                         firDb: Pair<DoubleArray, DoubleArray>? = null): Double {
         val base = Biquad.chainDb(filters, LM_F)
-        val chs = channels?.toList() ?: listOf(null)
+        val chs: List<DoubleArray?> = if (firDb == null) (channels?.toList() ?: listOf(null)).map { it?.responseDb(LM_F) }
+            else listOf(channels?.first to firDb.first, channels?.second to firDb.second).map { (c, x) ->
+                val r = c?.responseDb(LM_F)
+                DoubleArray(LM_F.size) { x[it] + (r?.get(it) ?: 0.0) }
+            }
         val wSum = LM_W.sum()
         var mean = 0.0
-        for (c in chs) {
-            val extra = c?.responseDb(LM_F)
+        for (extra in chs) {
             var s = 0.0
             for (i in LM_F.indices) s += LM_W[i] * 10.0.pow((base[i] + preamp + (extra?.get(i) ?: 0.0)) / 10)
             mean += s / chs.size

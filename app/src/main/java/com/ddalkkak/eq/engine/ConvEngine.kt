@@ -20,11 +20,14 @@ import kotlin.math.sqrt
  * 캡처는 효과 '전' 소리라 음소거와 상관없이 원음이 들어옴.
  * - 캡처를 막아 둔 앱(allowAudioPlaybackCapture=false)은 캡처가 안 되므로 '재생 앱별 EQ'에서 제외해야 소리가 남
  * - 제외한 앱은 캡처에서도 빼서(excludeUid) 원래대로 들림
- * - HRTF 크로스피드(IIR, 좌우 섞기)·리버브(FIR)는 컨볼루션 앞에서: 캡처 → 크로스피드 (+ 리버브) → IR(PEQ·좌우·프리앰프) → 리미터 → 재생
+ * - DSP 는 컨볼루션 앞에서 (PC 와 같은 차례): 캡처 → Vital DSP → 디에서 → HRTF 크로스피드(IIR, 좌우 섞기) (+ 리버브 FIR) → IR(PEQ·좌우·프리앰프) → 리미터 → 재생
  * - 크로스피드가 더할 수 있는 만큼(headroom) 프리앰프를 미리 내림 (EqService) → 음량이 바뀌지 않음.
- *   리미터는 혹시 넘칠 때를 위한 안전장치일 뿐 (보통은 걸리지 않음)
+ *   리미터는 혹시 0 dBFS 를 넘칠 때를 위한 안전장치일 뿐 (보통은 걸리지 않음, 설정의 '클리핑 방지 리미터'로 끔)
+ * - projection 이 없으면 직접 캡처(PrivAudio): 원래 소리는 스피커로 안 나가고, 캡처를 막는 앱도 들어옴
  */
-class ConvEngine(private val ctx: Context, private val projection: MediaProjection) {
+class ConvEngine(private val ctx: Context, private val projection: MediaProjection?) {
+    val direct: Boolean get() = projection == null
+    private var route: PrivAudio.Route? = null
     private val fs = 48000
     private val block = 512
     @Volatile private var conv: Convolver? = null
@@ -50,6 +53,9 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
 
     /** 처음 소리가 캡처되면 한 번 (서비스가 원래 소리를 천천히 줄이고, 여기선 같은 시간 동안 천천히 키움) */
     @Volatile var onFirstSignal: (() -> Unit)? = null
+    /** 멈추라고 하지 않았는데 캡처·재생이 끊김 (이유). 오디오 스레드에서 한 번 부름 */
+    @Volatile var onLost: ((String) -> Unit)? = null
+    @Volatile private var runId: Any? = null
     private var gotSignal = false
     private var outGain = 0f
     private val outStep = 1f / (0.3f * fs)
@@ -62,7 +68,8 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
     private var reverbKey: Any? = null
     // 오디오 스레드만
     private var spCur: SpatialIir? = null
-    private val limiter = com.ddalkkak.eq.dsp.Limiter(fs)
+    private val limiter = com.ddalkkak.eq.dsp.Limiter(fs, ceiling = 1f)      // 0 dBFS 를 넘는 순간만 (그 아래는 건드리지 않음)
+    var limiterOn: Boolean by limiter::enabled
     private var mix = 0f                     // 0 = 원래(크로스피드 전), 1 = 크로스피드
     private var rvCur: com.ddalkkak.eq.dsp.Reverb? = null
     private var rvGain = 0f
@@ -71,6 +78,13 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
     private val fadeStep = 1f / (0.08f * fs)                  // 80ms
     private val dry = FloatArray(block * 2)
     private val wet = FloatArray(block * 2)
+
+    /** Vital DSP (null = 끔). levelDb: 뒤에서 걸릴 프리앰프 (배음 · 저음 컴프레서가 PC 와 같게) */
+    fun setVital(s: com.ddalkkak.eq.dsp.VitalSettings?, levelDb: Double = 0.0) = vital.set(s, levelDb)
+    private val vital = com.ddalkkak.eq.dsp.VitalStage(fs, block)
+    /** 디에서 (null = 끔) */
+    fun setDeesser(s: com.ddalkkak.eq.dsp.DeEsserSettings?, levelDb: Double = 0.0) = deesser.set(s, levelDb)
+    private val deesser = com.ddalkkak.eq.dsp.DeEsserStage(fs, block)
 
     /**
      * 크로스피드 켜기 (null = 끔, 부드럽게 줄임). 같은 모델이면 상태를 유지.
@@ -121,12 +135,18 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
         }
     }
 
-    @SuppressLint("MissingPermission")
+    fun isOpen(excludedUids: Collection<Int>) = running && startedExcl == excludedUids.toSet()
+
+    /** 캡처·재생을 엶. 열지 못하면 정리하고 예외를 그대로 던짐 */
     fun start(excludedUids: Collection<Int>) {
         // 이미 같은 조건으로 돌고 있으면 다시 열지 않음 (다시 열면 소리가 잠깐 끊김)
-        if (running && startedExcl == excludedUids.toSet()) return
+        if (isOpen(excludedUids)) return
         stop()
-        startedExcl = excludedUids.toSet()
+        try { open(excludedUids) } catch (e: Exception) { stop(); throw e }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun capture(projection: MediaProjection, excludedUids: Collection<Int>): AudioRecord {
         val cfg = AudioPlaybackCaptureConfiguration.Builder(projection)
             .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
             .addMatchingUsage(AudioAttributes.USAGE_GAME)
@@ -135,9 +155,16 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
             .build()
         val fmt = AudioFormat.Builder().setSampleRate(fs).setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
             .setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build()
-        val rec = AudioRecord.Builder().setAudioFormat(fmt).setAudioPlaybackCaptureConfig(cfg)
+        return AudioRecord.Builder().setAudioFormat(fmt).setAudioPlaybackCaptureConfig(cfg)
             .setBufferSizeInBytes(maxOf(AudioRecord.getMinBufferSize(fs, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_FLOAT), block * 8 * 4))
             .build()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun open(excludedUids: Collection<Int>) {
+        startedExcl = excludedUids.toSet()
+        val rec = if (projection == null) PrivAudio.open(ctx, fs, excludedUids).also { route = it }.record else capture(projection, excludedUids)
+        record = rec
         val trk = AudioTrack.Builder()
             // 우리 출력은 다시 캡처되지 않게 (자기 uid 제외와 함께 이중으로)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -148,15 +175,22 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .setTransferMode(AudioTrack.MODE_STREAM).build()
         AppState.ownSessions += trk.audioSessionId
-        record = rec; track = trk
+        track = trk
+        val id = Any()
+        runId = id
         running = true
         rec.startRecording()
         trk.play()
-        thread = Thread({ loop(rec, trk) }, "conv").apply { priority = Thread.MAX_PRIORITY; start() }
+        thread = Thread({
+            val why = loop(rec, trk)
+            if (running && runId === id) onLost?.invoke(why)
+        }, "conv").apply { priority = Thread.MAX_PRIORITY; start() }
         Log.i("ConvEngine", "시작 (제외 uid ${excludedUids.size}개)")
     }
 
-    private fun loop(rec: AudioRecord, trk: AudioTrack) {
+    /** 끝난 이유를 돌려줌 (멈추라고 해서 끝난 거면 의미 없음) */
+    private fun loop(rec: AudioRecord, trk: AudioTrack): String {
+        var err = 0
         val inb = FloatArray(block * 2)
         val outb = FloatArray(block * 2)
         var acc = 0.0; var cnt = 0
@@ -164,10 +198,10 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
             var got = 0
             while (got < inb.size && running) {
                 val r = rec.read(inb, got, inb.size - got, AudioRecord.READ_BLOCKING)
-                if (r <= 0) break
+                if (r <= 0) { err = r; break }
                 got += r
             }
-            if (!running || got < inb.size) break
+            if (!running || got < inb.size) return "캡처 $err"
             var blk = 0.0
             for (v in inb) blk += v * v
             acc += blk
@@ -177,6 +211,8 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
                 inputRms = sqrt(acc / cnt).toFloat(); acc = 0.0; cnt = 0
                 Log.d("ConvEngine", "캡처 RMS %.5f".format(inputRms))
             }
+            vital.process(inb)
+            deesser.process(inb)
             spatialBlock(inb)
             val c = conv
             if (c !== convCur) { convOld = convCur; convCur = c; irMix = if (convOld == null) 1f else 0f }
@@ -196,8 +232,10 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
             }
             limiter.process(outb, block)                                       // 안전장치: headroom 을 넘는 드문 경우에만
             for (i in outb.indices) outb[i] = outb[i].coerceIn(-1f, 1f)
-            trk.write(outb, 0, outb.size, AudioTrack.WRITE_BLOCKING)
+            val w = trk.write(outb, 0, outb.size, AudioTrack.WRITE_BLOCKING)
+            if (w < 0) return "재생 $w"
         }
+        return ""
     }
 
     fun stop() {
@@ -206,6 +244,7 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
         thread?.join(500)
         thread = null
         record?.let { runCatching { it.release() } }
+        route?.close(); route = null
         track?.let { AppState.ownSessions -= it.audioSessionId; runCatching { it.stop(); it.release() } }
         record = null; track = null
         startedExcl = null

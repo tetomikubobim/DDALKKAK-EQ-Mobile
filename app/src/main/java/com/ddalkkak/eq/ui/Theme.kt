@@ -180,6 +180,28 @@ fun TextButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Bool
     androidx.compose.material3.TextButton(onClick, modifier, enabled,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp, vertical = 8.dp), content = content)
 
+/** 지우기 전에 한 번 묻기 */
+@Composable
+fun ConfirmDialog(title: String, text: String, ok: String, onDismiss: () -> Unit, onOk: () -> Unit) =
+    androidx.compose.material3.AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = { Text(text) },
+        confirmButton = { TextButton({ onDismiss(); onOk() }) { Text(ok, color = C.Red) } },
+        dismissButton = { TextButton(onDismiss) { Text("취소") } })
+
+/** 앱이 화면에서 사라질 때 (홈으로 나감 · 다른 앱 · 화면 꺼짐) / 다시 보일 때 */
+@Composable
+fun OnAppHidden(onShow: () -> Unit = {}, onHide: () -> Unit) {
+    val hide by androidx.compose.runtime.rememberUpdatedState(onHide)
+    val show by androidx.compose.runtime.rememberUpdatedState(onShow)
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(owner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) hide() else if (e == androidx.lifecycle.Lifecycle.Event.ON_START) show()
+        }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+}
+
 /** 카드 안 구분선 */
 @Composable
 fun Divider() = Box(Modifier.fillMaxWidth().height(1.dp).background(C.Line))

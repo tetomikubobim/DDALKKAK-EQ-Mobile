@@ -70,4 +70,12 @@ class ApoParserTest {
         assertEquals(1, back.filtersR.size)
         assertEquals(-0.5, back.gainL, 1e-9)
     }
+
+    /** '+' 부호가 붙은 게인 · 프리앰프 */
+    @Test fun plusSign() {
+        val r = ApoParser.parse("Preamp: +1.5 dB\nFilter 1: ON PK Fc 100 Hz Gain +3.0 dB Q 1.0\nFilter 2: ON PK Fc 200 Hz Gain -3.0 dB Q 1.0")
+        assertEquals(listOf(3.0, -3.0), r.filters.map { it.gain })
+        assertEquals(1.5, r.preamp!!, 1e-9)
+        assertEquals(0, r.skipped)
+    }
 }

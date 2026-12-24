@@ -15,6 +15,8 @@ import kotlin.math.max
  */
 class Limiter(fs: Int = 48000, lookaheadS: Double = 0.002, releaseS: Double = 0.08, val ceiling: Float = CEILING) {
     val lookahead = max(1, (lookaheadS * fs).toInt())
+    /** 끄면 줄이지 않고 늦추기만 (소리 위치가 그대로라 재생 중에 켜고 꺼도 끊기지 않음) */
+    @Volatile var enabled = true
     /** 소리가 늦어지는 샘플 수 */
     val latency get() = lookahead - 1
     private val n = lookahead
@@ -46,7 +48,7 @@ class Limiter(fs: Int = 48000, lookaheadS: Double = 0.002, releaseS: Double = 0.
         for (i in 0 until frames) {
             val l = buf[2 * i]; val r = buf[2 * i + 1]
             val pk = max(abs(l), abs(r))
-            val need = if (pk > ceiling) ceiling / pk else 1f
+            val need = if (enabled && pk > ceiling) ceiling / pk else 1f
             // 최소값 창 (최근 n 개)
             while (qt != qh && qv[(qt - 1 + cap) % cap] >= need) qt = (qt - 1 + cap) % cap
             qv[qt] = need; qi[qt] = t; qt = (qt + 1) % cap

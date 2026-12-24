@@ -61,7 +61,8 @@ class SessionWatcher(
 
     private fun schedulePoll() {
         handler.removeCallbacks(poll)
-        if (am.activePlaybackConfigurations.isNotEmpty()) handler.postDelayed(poll, 15000)
+        // 우리 소리(컨볼루션 출력 · 테스트 소리)는 빼고 셈 → 컨볼루션을 켜 두기만 했을 때 계속 확인하지 않게
+        if (am.activePlaybackConfigurations.size > AppState.ownSessions.size) handler.postDelayed(poll, 15000)
     }
 
     fun start() {
@@ -99,10 +100,20 @@ class SessionWatcher(
         }
         if (found.isEmpty() && !hasDump) method = "세션 번호가 가려져 있음 → DUMP 권한 필요"
         AppState.detectMethod.value = method
-        AppState.playingApps.value = playingPkgs(configs)
+        AppState.playingApps.value = playingPkgs(configs).also(::noteLong)
         for ((s, pkg) in found) if (s !in known && onFound(s, pkg, method)) known += s
         failed.retainAll(found.keys)
         for (s in known.filter { it !in found }) { known.remove(s); onGone(s) }
+    }
+
+    private val playingSince = HashMap<String, Long>()
+
+    /** 끊기지 않고 1분 넘게 재생 중인 앱을 기억 (재생 중엔 15초마다 불림) */
+    private fun noteLong(now: Set<String>) {
+        val t = android.os.SystemClock.elapsedRealtime()
+        playingSince.keys.retainAll(now)
+        for (p in now) playingSince.getOrPut(p) { t }
+        AppState.markLong(playingSince.filterValues { t - it >= 60_000 }.keys.toSet())
     }
 
     /** 지금 실제로 소리를 내는(started) 미디어 앱. 앱 번호가 가려져 있으면 DUMP 권한으로 dumpsys 에서 */

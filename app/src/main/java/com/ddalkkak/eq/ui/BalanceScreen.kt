@@ -70,6 +70,16 @@ fun BalanceScreen(modifier: Modifier, id: String, onBack: () -> Unit) {
     // 전역(세션 0) 모드로 켜 둔 동안은 거기서 이미 EQ 가 걸리니 자기 세션엔 안 붙임
     val viaGlobal = enabled && mode == "global"
     DisposableEffect(Unit) { onDispose { player.stop() } }
+    OnAppHidden { if (playing) { player.stop(); playing = false } }       // 앱을 나가면 노이즈를 멈춤
+    var askMode by remember { mutableStateOf<String?>(null) }              // 바꾸면 지워질 값이 있는 방식
+    var askZero by remember { mutableStateOf(false) }
+    fun dropFor(m: String) = Balance.BANDS.map { it.first }.filter { it in p.balance && it !in Balance.MODES.getValue(m) }
+    fun setMode(m: String) {
+        val drop = dropFor(m)
+        bmode = m
+        idx = 0
+        if (drop.isNotEmpty()) AppState.upsert(p.copy(balance = p.balance - drop.toSet()))
+    }
     LaunchedEffect(p, playing) {
         if (playing) player.update(EqEngine.render(p, true, false, false, layout = player.engine.layout))
     }
@@ -83,11 +93,7 @@ fun BalanceScreen(modifier: Modifier, id: String, onBack: () -> Unit) {
         BackTitle("좌우 밸런스", onBack)
         Card {
             Segmented(listOf("detail" to "자세히", "detail10" to "자세히 + 10k", "fast" to "빠르게"), bmode, { m ->
-                bmode = m
-                idx = 0
-                val keep = Balance.MODES.getValue(m)
-                val drop = p.balance.keys.filter { it !in keep }
-                if (drop.isNotEmpty()) AppState.upsert(p.copy(balance = p.balance - drop.toSet()))
+                if (dropFor(m).isEmpty()) setMode(m) else askMode = m
             })
             VSpace(6)
             Hint("모노 노이즈가 정가운데서 들리게 맞추고 '다음'. 왼쪽으로 쏠리면 오른쪽(+)으로. 큰 쪽을 깎기만 해서 클리핑은 없어요. " +
@@ -144,9 +150,17 @@ fun BalanceScreen(modifier: Modifier, id: String, onBack: () -> Unit) {
                 TextButton({ AppState.upsert(p.copy(balance = p.balancePc)) }) { Text("PC 값으로 되돌리기", color = C.Accent) }
             }
             if (p.balance.isNotEmpty()) {
-                TextButton({ AppState.upsert(p.copy(balance = emptyMap())) }) { Text("전부 0 으로", color = C.Red) }
+                TextButton({ askZero = true }) { Text("전부 0 으로", color = C.Red) }
             }
         }
         VSpace(24)
+    }
+    askMode?.let { m ->
+        val drop = dropFor(m)
+        ConfirmDialog("맞춘 값이 지워져요", "이 방식에서는 ${drop.joinToString(" · ")} 대역을 쓰지 않아서, 맞춰 둔 값이 지워져요. 바꿀까요?",
+            "지우고 바꾸기", { askMode = null }) { setMode(m) }
+    }
+    if (askZero) ConfirmDialog("전부 0 으로", "맞춘 좌우 밸런스 ${p.balance.size}개 대역을 모두 지울까요?", "지우기", { askZero = false }) {
+        AppState.upsert(p.copy(balance = emptyMap()))
     }
 }

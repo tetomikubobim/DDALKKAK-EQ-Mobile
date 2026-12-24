@@ -33,6 +33,8 @@ sealed class Route {
     data object Link : Route()
     data class Profile(val id: String) : Route()
     data class Balance(val id: String) : Route()
+    data object Dsp : Route()
+    data object Remote : Route()
     data object Settings : Route()
     /** Squiglink 검색. forId 가 있으면 그 프로필의 측정 바꾸기 */
     data class Squig(val forId: String? = null) : Route()
@@ -65,6 +67,25 @@ class MainActivity : ComponentActivity() {
         autoUpdate()
     }
 
+    /** 리모컨 화면이 PC 와 이어져 있으면 볼륨 버튼은 PC 볼륨 */
+    override fun dispatchKeyEvent(e: android.view.KeyEvent): Boolean {
+        val up = e.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP
+        if (up || e.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (e.action == android.view.KeyEvent.ACTION_DOWN && com.ddalkkak.eq.link.PcRemote.volumeKey(up)) { volumeKeyOurs = true; return true }
+            if (e.action == android.view.KeyEvent.ACTION_UP && volumeKeyOurs) { volumeKeyOurs = false; return true }
+        }
+        return super.dispatchKeyEvent(e)
+    }
+    private var volumeKeyOurs = false
+
+    override fun onStart() {
+        super.onStart()
+        com.ddalkkak.eq.engine.DirectStart.shown()
+        AppState.ensureService()
+    }
+
+    override fun onStop() { com.ddalkkak.eq.engine.DirectStart.hidden(); super.onStop() }
+
     /** 자동 업데이트: 켜 뒀으면 앱을 열 때 (24시간에 한 번) GitHub 에서 확인 → 받기 → 설치 */
     private fun autoUpdate() {
         if (!AppState.autoUpdate.value) return
@@ -82,6 +103,7 @@ fun App() {
     fun go(r: Route) { stack.add(r) }
     fun back() { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
     fun tab(r: Route) { stack.clear(); stack.add(r) }
+    val pairing by AppState.pairing.collectAsState()
     BackHandler(enabled = stack.size > 1) { back() }
 
     Scaffold(
@@ -94,6 +116,12 @@ fun App() {
                     label = { Text("EQ") }, colors = colors)
                 NavigationBarItem(tab == Route.Profiles, { tab(Route.Profiles) }, { Icon(Icons.Filled.List, null) },
                     label = { Text("프로필") }, colors = colors)
+                NavigationBarItem(tab == Route.Dsp, { tab(Route.Dsp) },
+                    { Icon(androidx.compose.ui.res.painterResource(com.ddalkkak.eq.R.drawable.ic_dsp), null) },
+                    label = { Text("DSP") }, colors = colors)
+                if (pairing != null || tab == Route.Remote) NavigationBarItem(tab == Route.Remote, { tab(Route.Remote) },
+                    { Icon(androidx.compose.ui.res.painterResource(com.ddalkkak.eq.R.drawable.ic_remote), null) },
+                    label = { Text("리모컨") }, colors = colors)
                 NavigationBarItem(tab == Route.Settings, { tab(Route.Settings) }, { Icon(Icons.Filled.Settings, null) },
                     label = { Text("설정") }, colors = colors)
             }
@@ -101,10 +129,13 @@ fun App() {
     ) { pad ->
         val m = Modifier.padding(pad)
         when (cur) {
-            Route.Home -> HomeScreen(m, onOpenProfiles = { tab(Route.Profiles) }, onOpenLink = { go(Route.Link) })
+            Route.Home -> HomeScreen(m, onOpenProfile = { go(Route.Profile(it)) }, onOpenProfiles = { tab(Route.Profiles) },
+                onOpenLink = { go(Route.Link) }, onSquig = { go(Route.Squig()) }, onOpenDsp = { tab(Route.Dsp) })
             Route.Profiles -> ProfilesScreen(m, onOpen = { go(Route.Profile(it)) }, onOpenLink = { go(Route.Link) },
                 onSquig = { go(Route.Squig()) })
             Route.Link -> LinkScreen(m, onBack = ::back)
+            Route.Dsp -> DspScreen(m)
+            Route.Remote -> RemoteScreen(m)
             Route.Settings -> SettingsScreen(m, onOpenLink = { go(Route.Link) })
             is Route.Profile -> ProfileScreen(m, cur.id, onBack = ::back, onBalance = { go(Route.Balance(cur.id)) },
                 onTune = { go(Route.Tune(cur.id)) }, onCalib = { go(Route.Calib(cur.id)) }, onPref = { go(Route.Pref(cur.id)) })
@@ -124,12 +155,5 @@ fun App() {
 }
 
 /** 측정만 바꾸고 AutoEQ 다시 (취향·개인화는 그대로) */
-private fun replaceMeasurement(id: String, m: com.ddalkkak.eq.tune.TuneHub.Measured) {
-    val p = AppState.profiles.value.firstOrNull { it.id == id } ?: return
-    val r = p.recipe ?: return
-    Thread({
-        val (n, _) = r.copy(channels = m.channels, measPick = m.pick, measSource = m.source).fit()
-        val q = AppState.profiles.value.firstOrNull { it.id == id } ?: return@Thread
-        android.os.Handler(android.os.Looper.getMainLooper()).post { AppState.upsert(n.applyTo(q)) }
-    }, "refit").start()
-}
+private fun replaceMeasurement(id: String, m: com.ddalkkak.eq.tune.TuneHub.Measured) =
+    com.ddalkkak.eq.engine.Refit.request(id) { it.copy(channels = m.channels, measPick = m.pick, measSource = m.source) }

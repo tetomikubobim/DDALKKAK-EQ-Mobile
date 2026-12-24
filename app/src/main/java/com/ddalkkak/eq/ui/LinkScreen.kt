@@ -45,12 +45,12 @@ fun LinkScreen(modifier: Modifier, onBack: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var statusColor by remember { mutableStateOf(C.Text2) }
-    var pending by remember { mutableStateOf<LinkClient.Received?>(null) }   // 폰에서 고친 내용 덮어쓰기 확인
+    var pending by remember { mutableStateOf<Pair<LinkClient.Received, Profile>?>(null) }   // 폰에서 고친 내용 확인 (받은 것, 지금 폰 프로필)
 
     fun say(t: String, c: Color = C.Text2) { status = t; statusColor = c }
 
-    fun finish(r: LinkClient.Received) {
-        val p = AppState.importReceived(r)
+    fun finish(r: LinkClient.Received, keepExtras: Boolean = true) {
+        val p = AppState.importReceived(r, keepExtras)
         say("✔ '${p.name}' 받았어요 (필터 ${p.filters.size}개" + (if (p.channels() != null) " · 좌우" else "") + ")", C.Text)
     }
 
@@ -59,14 +59,15 @@ fun LinkScreen(modifier: Modifier, onBack: () -> Unit) {
         scope.launch {
             try {
                 val r = withContext(Dispatchers.IO) { LinkClient.fetch(p) { s -> scope.launch { say(s) } } }
-                val incoming = Profile.fromBundle(r.bundle, r.pairing.pcId)
-                val old = AppState.profiles.value.firstOrNull { it.id == incoming.id }
+                val now = AppState.profiles.value
+                val incoming = Profile.fromBundle(r.bundle, r.pairing.pcId, now)
+                val old = now.firstOrNull { it.id == incoming.id }
                 when {
                     old != null && old.pcCreated == incoming.pcCreated && !old.filtersEdited && !old.balanceEdited -> {
                         AppState.setPairing(r.pairing)
                         say("이미 최신이에요 ('${old.name}')", C.Text)
                     }
-                    old != null && (old.filtersEdited || old.balanceEdited) -> pending = r
+                    old != null && (old.filtersEdited || old.balanceEdited || old.phoneExtras.isNotEmpty()) -> pending = r to old
                     else -> finish(r)
                 }
             } catch (e: Exception) {
@@ -98,7 +99,7 @@ fun LinkScreen(modifier: Modifier, onBack: () -> Unit) {
             Card {
                 Text("PC 와 페어링", fontSize = 17.sp)
                 VSpace(4)
-                Hint("PC 프로그램 → 내보내기 탭 → '📱 폰으로 주고받기'의 QR 을 찍어요 (같은 와이파이, 처음 한 번만)")
+                Hint("PC 프로그램 → '폰으로 보정값 보내기'의 QR 을 찍어요 (같은 와이파이, 처음 한 번만)")
                 VSpace(10)
                 Button(::scan, enabled = !busy, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text("QR 찍기") }
             }
@@ -114,7 +115,7 @@ fun LinkScreen(modifier: Modifier, onBack: () -> Unit) {
                     OutlinedButton(::scan, enabled = !busy) { Text("QR 다시 찍기", color = C.Accent) }
                 }
                 VSpace(6)
-                Hint("PC 에서 '폰으로 주고받기' 창을 열어 둔 채로 눌러요. 폰에서 고친 프리셋은 프로필 화면 → 'PC로 보내기'")
+                Hint("PC 에서 '폰으로 보정값 보내기' 창을 열어 둔 채로 눌러요. 폰에서 고친 프리셋은 프로필 화면 → 'PC로 보내기'")
             }
             TextButton({ AppState.setPairing(null); say("") }, Modifier) { Text("  페어링 해제", color = C.Red) }
         }
@@ -129,13 +130,28 @@ fun LinkScreen(modifier: Modifier, onBack: () -> Unit) {
         VSpace(24)
     }
 
-    pending?.let { r ->
+    pending?.let { (r, old) ->
+        val edited = listOfNotNull(if (old.filtersEdited) "필터" else null, if (old.balanceEdited) "좌우 밸런스" else null)
+        val extras = old.phoneExtras
         AlertDialog(
-            onDismissRequest = { pending = null },
+            onDismissRequest = { pending = null; say("받기를 취소했어요") },
             title = { Text("폰에서 고친 내용이 있어요") },
-            text = { Text("이 프로필의 필터나 좌우 밸런스를 폰에서 고쳤어요. PC 에서 받은 값으로 덮어쓸까요?") },
-            confirmButton = { TextButton({ pending = null; finish(r) }) { Text("덮어쓰기", color = C.Accent) } },
-            dismissButton = { TextButton({ pending = null; say("받기를 취소했어요") }) { Text("취소") } },
+            text = {
+                Text(listOfNotNull(
+                    "'${old.name}' 프로필이에요.",
+                    if (edited.isNotEmpty()) "· ${edited.joinToString(" · ")}: 받으면 PC 값으로 바뀌어요" else null,
+                    if (extras.isNotEmpty()) "· ${extras.joinToString(" · ")}: 폰에서 더한 거라 남길 수 있어요" else null,
+                ).joinToString("\n"))
+            },
+            confirmButton = {
+                TextButton({ pending = null; finish(r) }) { Text(if (extras.isEmpty()) "덮어쓰기" else "남기고 받기", color = C.Accent) }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (extras.isNotEmpty()) TextButton({ pending = null; finish(r, keepExtras = false) }) { Text("전부 PC 값으로", color = C.Red) }
+                    TextButton({ pending = null; say("받기를 취소했어요") }) { Text("취소") }
+                }
+            },
         )
     }
 }

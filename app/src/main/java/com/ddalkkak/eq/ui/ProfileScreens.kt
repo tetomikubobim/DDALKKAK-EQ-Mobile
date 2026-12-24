@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
@@ -70,7 +71,8 @@ fun ProfilesScreen(modifier: Modifier, onOpen: (String) -> Unit, onOpenLink: () 
                 runCatching {
                     val bytes = readUri(ctx, uri, 64 * 1024 * 1024)
                     val p = AppState.createBlank(name.removeSuffix(".wav").removeSuffix(".WAV"))
-                    p to AppState.importFir(p, name, bytes, mode = "replace")
+                    // 읽지 못하는 파일이면 방금 만든 빈 프로필을 남기지 않음
+                    p to runCatching { AppState.importFir(p, name, bytes, mode = "replace") }.onFailure { AppState.delete(p) }.getOrThrow()
                 }
             }
             importMsg = r.fold({ (p, msg) -> onOpen(p.id); "FIR 프리셋을 만들었어요. $msg" }, { "FIR 을 읽지 못했어요: ${it.message}" })
@@ -102,7 +104,7 @@ fun ProfilesScreen(modifier: Modifier, onOpen: (String) -> Unit, onOpenLink: () 
         Card {
             ActionRow("측정으로 만들기", "Squiglink 검색 · 측정 txt → 폰에서 AutoEQ, 개인화 · 취향까지", C.Accent, onSquig)
             Divider()
-            ActionRow("PC 에서 받기", "PC 프로그램 내보내기 탭의 '폰으로 주고받기'", onClick = onOpenLink)
+            ActionRow("PC 에서 받기", "PC 프로그램의 '폰으로 보정값 보내기'", onClick = onOpenLink)
             Divider()
             ActionRow("파일에서 가져오기", "EqualizerAPO · AutoEQ ParametricEQ.txt, FIR IR wav") {
                 picker.launch(arrayOf("text/*", "audio/*", "application/octet-stream"))
@@ -240,7 +242,7 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
                 "저장했어요"
             }.getOrElse { "저장하지 못했어요: ${it.message}" }
         }
-        // PC 로 보내기 (PC 의 '폰으로 주고받기' 창이 열려 있어야 함). 같은 이름이 있으면 덮어쓰기 / 새 이름을 물어봄
+        // PC 로 보내기 (PC 의 '폰으로 보정값 보내기' 창이 열려 있어야 함). 같은 이름이 있으면 덮어쓰기 / 새 이름을 물어봄
         val scope = androidx.compose.runtime.rememberCoroutineScope()
         var uploading by remember { mutableStateOf(false) }
         var uploadMsg by remember { mutableStateOf<Pair<String, androidx.compose.ui.graphics.Color>?>(null) }
@@ -324,9 +326,11 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
             VSpace(6)
             if (chTab != "all") {
                 Hint("이 채널에만 더해져요 (공통 필터 · 좌우 밸런스 위에)")
-                val g = if (chTab == "L") p.gainL else p.gainR
-                NumberField("${chTab} 채널 게인 (dB)", g, -12.0..6.0) { v ->
-                    AppState.upsert(if (chTab == "L") p.copy(gainL = v) else p.copy(gainR = v))
+                val ch = chTab                       // 치던 값이 탭을 바꾼 뒤 다른 채널로 가지 않게 칸을 채널마다 따로
+                androidx.compose.runtime.key(ch) {
+                    NumberField("$ch 채널 게인 (dB)", if (ch == "L") p.gainL else p.gainR, -12.0..6.0) { v ->
+                        AppState.update(p.id) { if (ch == "L") it.copy(gainL = v) else it.copy(gainR = v) }
+                    }
                 }
             }
             if (chTab == "all" && p.filtersEdited) {
@@ -372,7 +376,7 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
                 colors = SliderDefaults.colors(thumbColor = C.Accent, activeTrackColor = C.Accent),
             )
             if (!p.autoPreamp) {
-                NumberField("프리앰프 (dB)", p.manualPreamp, -30.0..12.0) { AppState.upsert(p.copy(manualPreamp = it)) }
+                NumberField("프리앰프 (dB)", p.manualPreamp, -30.0..12.0) { v -> AppState.update(p.id) { it.copy(manualPreamp = v) } }
                 Hint("자동이면 ${fmtDb(p.copy(autoPreamp = true).preamp)} dB 예요. 슬라이더를 움직이면 자동이 꺼져요.")
             }
             if (p.clipOverDb > 0.05) Hint("⚠ 최대 ${"%.1f".format(p.clipOverDb)} dB 클리핑될 수 있어요. 프리앰프를 낮추거나 자동을 켜 주세요.", C.Red)
@@ -416,7 +420,7 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
                 pctx.startActivity(android.content.Intent.createChooser(send, "프리셋 공유"))
             }
             Divider()
-            ActionRow("PC 로 보내기", "PC 의 '폰으로 주고받기' 창이 열려 있어야 해요") { if (!uploading) send(p.name, false) }
+            ActionRow("PC 로 보내기", "PC 의 '폰으로 보정값 보내기' 창이 열려 있어야 해요") { if (!uploading) send(p.name, false) }
         exportMsg?.let { Hint(it, modifier = Modifier) }
         if (uploading || uploadMsg != null) {
             Hint(if (uploading) "PC 로 보내는 중…" else uploadMsg!!.first, if (uploading) C.Text2 else uploadMsg!!.second,
@@ -465,19 +469,34 @@ fun ProfileScreen(modifier: Modifier, id: String, onBack: () -> Unit, onBalance:
     }
 }
 
+/**
+ * 숫자 칸. 치는 중간 값('-12' 를 지우다 생긴 '-1' 등)이 소리에 바로 걸리면 갑자기 커지므로,
+ * 다 치고 나서(키보드 완료 · 다른 곳을 누름 · 화면을 나감) 한 번만 onValue.
+ * onValue 는 화면을 나가면서도 불리므로 AppState.update 로 '지금 저장된' 프로필을 고칠 것.
+ */
 @Composable
 fun NumberField(label: String, value: Double, range: ClosedFloatingPointRange<Double>, onValue: (Double) -> Unit) {
     var text by remember(value) { mutableStateOf(trimNum(value)) }
-    val v = text.replace(',', '.').toDoubleOrNull()
+    val v = parseNum(text)
     val ok = v != null && v in range
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    val commit by androidx.compose.runtime.rememberUpdatedState { parseNum(text)?.let { if (it in range && it != value) onValue(it) } }
+    var focused by remember { mutableStateOf(false) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { if (focused) commit() } }
     OutlinedTextField(
-        text, { t -> text = t; t.replace(',', '.').toDoubleOrNull()?.let { if (it in range) onValue(it) } },
+        text, { text = it },
         label = { Text(label) }, singleLine = true, isError = !ok,
-        supportingText = { if (!ok) Text("${trimNum(range.start)} ~ ${trimNum(range.endInclusive)}") },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        modifier = Modifier.fillMaxWidth(),
+        supportingText = {
+            if (!ok) Text("${trimNum(range.start)} ~ ${trimNum(range.endInclusive)}")
+            else if (v != value) Text("키보드의 '완료'를 누르면 적용돼요")
+        },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { focus.clearFocus() }),
+        modifier = Modifier.fillMaxWidth().onFocusChanged { f -> if (focused && !f.isFocused) commit(); focused = f.isFocused },
     )
 }
+
+private fun parseNum(t: String): Double? = t.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() }
 
 private fun trimNum(v: Double): String = if (v == kotlin.math.floor(v)) "%.0f".format(v) else v.toString()
 
@@ -567,7 +586,7 @@ private fun FirCard(p: com.ddalkkak.eq.model.Profile) {
             VSpace(8)
             Segmented(listOf("add" to "PEQ 에 더해서", "replace" to "FIR 만"), p.firMode, { AppState.upsert(p.copy(firMode = it)) })
             VSpace(4)
-            NumberField("FIR 게인 (dB)", p.firGainDb, -40.0..12.0) { AppState.upsert(p.copy(firGainDb = it)) }
+            NumberField("FIR 게인 (dB)", p.firGainDb, -40.0..12.0) { v -> AppState.update(p.id) { if (it.hasFir) it.copy(firGainDb = v) else it } }
             if (fir != null) {
                 // PEQ(+프리앰프)와 합친 최대 증폭이 0 dB 를 넘으면 클리핑 경고
                 val f = remember(p) { com.ddalkkak.eq.dsp.geomspace(20.0, 20000.0, 300) }

@@ -1,0 +1,5 @@
+<!-- 셔플 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF000000" android:pathData="M10.6,9.2L5.4,4L4,5.4L9.2,10.6ZM14.5,4L16.5,6L4,18.6L5.4,20L18,7.5L20,9.5V4ZM14.8,13.4L13.4,14.8L16.5,18L14.5,20H20V14.5L18,16.5Z" />
+</vector>

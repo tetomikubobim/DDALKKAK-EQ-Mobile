@@ -11,10 +11,10 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /**
- * 백업 · 복원 (zip 하나): 프로필(JSON) · 컨볼루션 IR · 앱 설정.
+ * 백업 · 복원 (zip 하나): 프로필(JSON) · 사용자 FIR · 앱 설정.
  *   manifest.json            {format:"ddalkkak-eq-backup", version:1, app_version, created, profiles:n}
  *   profiles/<id>.json
- *   ir/<id>_<rate>.wav
+ *   ir/<id>_<rate>.wav       (v1.3.0 까지의 백업에만 있음. 앱이 쓰지 않아서 무시)
  *   fir/<id>.wav             사용자 FIR
  *   settings.json            앱 설정 (값마다 타입 표시)
  * 복원은 합치기: 같은 프로필(id)은 덮어쓰고, 백업에 없는 프로필은 그대로 둠.
@@ -31,22 +31,20 @@ object Backup {
     fun write(ctx: Context, out: OutputStream, appVersion: String): Int {
         val files = ctx.filesDir
         val profs = File(files, "profiles").listFiles { f -> f.extension == "json" }.orEmpty()
-        val irs = File(files, "ir").listFiles { f -> f.extension == "wav" }.orEmpty()
         val firs = File(files, "fir").listFiles { f -> f.extension == "wav" }.orEmpty()
         ZipOutputStream(out).use { z ->
             fun put(name: String, bytes: ByteArray) { z.putNextEntry(ZipEntry(name)); z.write(bytes); z.closeEntry() }
             put("manifest.json", JSONObject().put("format", FORMAT).put("version", 1).put("app_version", appVersion)
                 .put("created", java.time.Instant.now().toString()).put("profiles", profs.size).toString(2).toByteArray())
             for (f in profs) put("profiles/${f.name}", f.readBytes())
-            for (f in irs) put("ir/${f.name}", f.readBytes())
             for (f in firs) put("fir/${f.name}", f.readBytes())
             put("settings.json", settingsJson(ctx).toString(2).toByteArray())
         }
         return profs.size
     }
 
-    class Content(val profiles: Map<String, ByteArray>, val irs: Map<String, ByteArray>, val firs: Map<String, ByteArray>,
-                  val settings: JSONObject?) {
+    /** missing: 백업에 적힌 프로필 수보다 모자란 수 (읽지 못한 것 — 복원 창에서 알려 줌) */
+    class Content(val profiles: Map<String, ByteArray>, val firs: Map<String, ByteArray>, val settings: JSONObject?, val missing: Int = 0) {
         val profileNames: List<String> get() = profiles.values.mapNotNull {
             runCatching { JSONObject(String(it)).optString("name") }.getOrNull()
         }
@@ -55,11 +53,11 @@ object Backup {
     /** zip 읽기 (아직 쓰지 않음). 딸깍 EQ 백업이 아니면 예외 */
     fun read(input: InputStream): Content {
         val profs = LinkedHashMap<String, ByteArray>()
-        val irs = LinkedHashMap<String, ByteArray>()
         val firs = LinkedHashMap<String, ByteArray>()
         var settings: JSONObject? = null
         var manifest: JSONObject? = null
-        val safe = Regex("""[A-Za-z0-9_.\-]+""")
+        // 프로필 id 에는 한글 등 모든 글자·숫자가 들어감 (Profile.idFor). 경로 문자(/ \ :)와 공백은 여전히 안 됨
+        val safe = Regex("""[\p{L}\p{N}_.\-]+""")
         ZipInputStream(input).use { z ->
             while (true) {
                 val e = z.nextEntry ?: break
@@ -75,7 +73,6 @@ object Backup {
                         Profile.fromJson(JSONObject(String(bytes)))      // 읽히는지 확인
                         profs[base] = bytes
                     }
-                    dir == "ir" && base.endsWith(".wav") -> irs[base] = bytes
                     dir == "fir" && base.endsWith(".wav") -> firs[base] = bytes
                 }
             }
@@ -83,15 +80,13 @@ object Backup {
         val m = manifest
         if (m == null || m.optString("format") != FORMAT) throw IllegalArgumentException("딸깍 EQ 백업 파일이 아니에요")
         if (m.optInt("version") > 1) throw IllegalArgumentException("더 새 버전 앱에서 만든 백업이에요. 앱을 업데이트해 주세요")
-        return Content(profs, irs, firs, settings)
+        return Content(profs, firs, settings, missing = maxOf(0, m.optInt("profiles", profs.size) - profs.size))
     }
 
     /** 파일에 씀. 이후 AppState.reload() 로 화면·엔진에 반영 */
     fun apply(ctx: Context, c: Content, withSettings: Boolean) {
         val pd = File(ctx.filesDir, "profiles").apply { mkdirs() }
-        val id = File(ctx.filesDir, "ir").apply { mkdirs() }
         for ((n, b) in c.profiles) File(pd, n).writeBytes(b)
-        for ((n, b) in c.irs) File(id, n).writeBytes(b)
         val fd = File(ctx.filesDir, "fir").apply { mkdirs() }
         for ((n, b) in c.firs) File(fd, n).writeBytes(b)
         if (withSettings) c.settings?.let { restoreSettings(ctx, it) }

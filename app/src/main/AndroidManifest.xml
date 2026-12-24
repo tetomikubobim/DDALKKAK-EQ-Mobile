@@ -15,6 +15,10 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 선택: 'adb shell pm grant com.ddalkkak.eq android.permission.DUMP' 로 주면 세션 번호가 가려진 기기에서도 재생 앱을 찾음 -->
     <uses-permission android:name="android.permission.DUMP" tools:ignore="ProtectedPermissions" />
+    <!-- 선택(안드로이드 13+): PC 의 [폰 설정]이 줌. 직접 캡처 권한을 재부팅 뒤 스스로 다시 켤 때 무선 디버깅을 잠깐 켜고 끔 (DirectStart) -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- GitHub 릴리스로 자기 자신 업데이트 (설정 → 업데이트) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
@@ -39,6 +43,9 @@
         </intent>
     </queries>
 
+    <!-- 선택(안드로이드 13+): 셸에서 한 번 실행하면 앱이 다른 앱 소리를 직접 받음 (PrivAudio) -->
+    <instrumentation android:name=".engine.PrivInstr" android:targetPackage="com.ddalkkak.eq" />
+
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
@@ -48,9 +55,11 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Ddalkkak">
 
+        <!-- configChanges: 화면을 돌리거나 다크 모드가 바뀌어도 화면을 새로 만들지 않음 (개인화 진행 · 보던 화면 유지, Compose 가 알아서 다시 그림) -->
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|uiMode|keyboard|keyboardHidden|navigation|locale|layoutDirection"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -82,6 +91,12 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- PC 프로그램의 [폰 설정]이 adb 로 부름 (DUMP 권한이 있는 쪽만) -->
+        <receiver
+            android:name=".engine.DirectSetupReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
 
         <!-- 업데이트 설치 결과 (PackageInstaller) -->
         <receiver

@@ -98,4 +98,15 @@ class FirTest {
         val i = add.cutoffs.indexOfFirst { it > 500 }
         assertTrue(add.bandsL[i] > a.bandsL[i] + 7)
     }
+
+    /** 원음 비교 음량: FIR 도 계산에 들어감 (-6 dB 짜리 FIR = 프리앰프를 6 dB 내린 것과 같음), 'FIR 만'이면 PEQ 는 빠짐 */
+    @Test fun compareLoudnessIncludesFir() {
+        val half = com.ddalkkak.eq.dsp.FirData(listOf(FloatArray(64).also { it[0] = 0.5f }))
+        val flt = listOf(com.ddalkkak.eq.dsp.Filter(com.ddalkkak.eq.dsp.FilterType.LSC, 100.0, 6.0, 0.7))
+        val p = com.ddalkkak.eq.model.Profile(id = "a", name = "a", filters = flt)
+        val add = p.copy(firName = "x.wav", firMode = "add")
+        org.junit.Assert.assertEquals(p.loudnessOffsetDb() - 6.0206, add.loudnessOffsetDb(half), 0.01)
+        org.junit.Assert.assertEquals(-6.0206 - 2.0, add.copy(firMode = "replace", firGainDb = -2.0).loudnessOffsetDb(half), 0.01)
+        org.junit.Assert.assertEquals(p.loudnessOffsetDb() - 3.0, p.loudnessOffsetDb(headroomDb = 3.0), 0.01)
+    }
 }

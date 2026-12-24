@@ -104,6 +104,15 @@ fun CalibScreen(modifier: Modifier, id: String, onBack: () -> Unit) {
     var passes by remember { mutableIntStateOf(Calib.DEFAULT_PASSES) }
     var level by remember { mutableStateOf("보통") }
     DisposableEffect(Unit) { onDispose { player.stop() } }
+    // 앱을 나가면 테스트 소리를 멈춤 (멈춰야 다른 앱 EQ 도 다시 걸림). 테스트 중이었으면 돌아왔을 때 이어서
+    var resume by remember { mutableStateOf(false) }
+    OnAppHidden(onShow = { if (resume) { resume = false; player.restart() } }) {
+        if (player.playing) {
+            resume = run.phase == "round" || run.phase == "review" || run.phase == "sweep"
+            player.stop(); run.listenKey = null
+        }
+    }
+    var askClear by remember { mutableStateOf(false) }
 
     fun cur(): Pair<Profile, Recipe>? = AppState.profiles.value.firstOrNull { it.id == id }?.let { q -> q.recipe?.let { q to it } }
     fun save(r: Recipe) { val q = cur()?.first ?: return; AppState.upsert(r.applyTo(q)) }
@@ -428,7 +437,7 @@ fun CalibScreen(modifier: Modifier, id: String, onBack: () -> Unit) {
                 }
             }
             if (r.ear.gains.isNotEmpty() && (run.phase == "idle" || run.phase == "done")) {
-                TextButton({ save(r.copy(ear = r.ear.copy(gains = emptyMap()), earUncertain = emptySet())); run.trials.clear(); run.review.clear() }) {
+                TextButton({ askClear = true }) {
                     Text("개인화 전부 지우기", color = C.Red)
                 }
             }
@@ -437,6 +446,11 @@ fun CalibScreen(modifier: Modifier, id: String, onBack: () -> Unit) {
             }
         }
         VSpace(24)
+    }
+    if (askClear) ConfirmDialog("개인화 전부 지우기", "맞춘 ${r.ear.gains.size}개 단계를 모두 지울까요? 되돌리려면 테스트를 다시 해야 해요.", "지우기", { askClear = false }) {
+        cur()?.second?.let { save(it.copy(ear = it.ear.copy(gains = emptyMap()), earUncertain = emptySet())) }
+        player.stop(); run.listenKey = null
+        run.trials.clear(); run.review.clear()
     }
 }
 

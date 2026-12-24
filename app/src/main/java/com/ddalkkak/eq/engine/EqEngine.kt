@@ -50,7 +50,7 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
             if (p == null || !enabled) return EngineParams.OFF
             val nb = layout.size
             val ch = p.channels()
-            val off = if (compare) Eq.compareGains(p.loudnessOffsetDb()) else 0.0 to 0.0
+            val off = if (compare) Eq.compareGains(p.loudnessOffsetDb(fir)) else 0.0 to 0.0
             if (compare && bypass) {
                 val g = off.second.toFloat()
                 return EngineParams(true, FloatArray(nb), FloatArray(nb), g, g, limiter, layout)
@@ -98,8 +98,8 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
      * → 최대 우선순위로 요청.
      */
     @Synchronized
-    fun attach(session: Int, mute: Boolean = false): Boolean {
-        if (session in effects) { setMuted(session, mute); return true }
+    fun attach(session: Int, mute: Boolean = false, pass: Boolean = false): Boolean {
+        if (session in effects) { setRole(session, mute, pass); return true }
         return try {
             val dp = DynamicsProcessing(Int.MAX_VALUE, session, config())
             if (!dp.hasControl()) {
@@ -110,6 +110,7 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
             }
             effects[session] = dp
             if (mute) muted += session else muted -= session
+            if (pass) passed += session else passed -= session
             apply(session, dp, paramsFor(session))
             Log.i(tag, "attach $session")
             true
@@ -126,7 +127,7 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
 
     @Synchronized
     fun detach(session: Int) {
-        muted -= session; applied -= session
+        muted -= session; passed -= session; applied -= session
         effects.remove(session)?.let { runCatching { it.enabled = false; it.release() } }
     }
 
@@ -135,18 +136,19 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
         if (p == params) return
         params = p
         val dead = ArrayList<Int>()
-        for ((s, dp) in effects) if (s !in muted && !apply(s, dp, p)) dead += s
+        for ((s, dp) in effects) if (s !in muted && s !in passed && !apply(s, dp, p)) dead += s
         dead.forEach { detach(it) }
     }
 
     /**
-     * 세션을 음소거(컨볼루션: 원래 소리 끄기) ↔ EQ 로 바꿈. 효과를 떼었다 붙이지 않고 값만 바꿔서
+     * 세션을 음소거(컨볼루션: 원래 소리 끄기) ↔ 통과(직접 캡처: 효과 뒤 소리를 받으므로 그대로) ↔ EQ 로 바꿈. 효과를 떼었다 붙이지 않고 값만 바꿔서
      * 그 사이 처리 안 된 소리(프리앰프가 빠진 큰 소리)가 새지 않음.
      */
     @Synchronized
-    fun setMuted(session: Int, mute: Boolean) {
-        if ((session in muted) == mute) return
+    private fun setRole(session: Int, mute: Boolean, pass: Boolean) {
+        if ((session in muted) == mute && (session in passed) == pass) return
         if (mute) muted += session else muted -= session
+        if (pass) passed += session else passed -= session
         val dp = effects[session] ?: return
         if (!apply(session, dp, paramsFor(session))) detach(session)
     }
@@ -175,19 +177,20 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
     fun rebuild(frameMs: Float) {
         this.frameMs = frameMs
         val ss = effects.keys.toList()
-        val mutedNow = muted.toSet()
+        val mutedNow = muted.toSet(); val passedNow = passed.toSet()
         for (s in ss) {
             effects.remove(s)?.let { runCatching { it.release() } }
             applied -= s
-            attach(s, s in mutedNow)
+            attach(s, s in mutedNow, s in passedNow)
         }
     }
 
     private val muted = HashSet<Int>()
+    private val passed = HashSet<Int>()
     /** 세션마다 마지막으로 넣은 값 (게인을 바꾸는 순서를 정하려고) */
     private val applied = HashMap<Int, EngineParams>()
 
-    private fun paramsFor(s: Int): EngineParams = if (s in muted) muteParams() else params
+    private fun paramsFor(s: Int): EngineParams = if (s in muted) muteParams() else if (s in passed) EngineParams.OFF else params
 
     private fun muteParams() = EngineParams(true, FloatArray(layout.size), FloatArray(layout.size), -200f, -200f, false, layout)
 

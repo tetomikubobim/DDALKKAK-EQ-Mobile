@@ -27,6 +27,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,18 +42,21 @@ import androidx.compose.ui.unit.sp
 import com.ddalkkak.eq.engine.AppState
 
 @Composable
-fun HomeScreen(modifier: Modifier, onOpenProfiles: () -> Unit, onOpenLink: () -> Unit) {
+fun HomeScreen(modifier: Modifier, onOpenProfile: (String) -> Unit, onOpenProfiles: () -> Unit, onOpenLink: () -> Unit, onSquig: () -> Unit, onOpenDsp: () -> Unit) {
     val profiles by AppState.profiles.collectAsState()
     val activeId by AppState.activeId.collectAsState()
     val enabled by AppState.enabled.collectAsState()
     val output by AppState.output.collectAsState()
     val mode by AppState.attachMode.collectAsState()
     val sessions by AppState.sessionCount.collectAsState()
-    val deviceMap by AppState.deviceMap.collectAsState()
     val active = profiles.firstOrNull { it.id == activeId }
     val setEnabled = rememberSetEnabled()
     val processing by AppState.processing.collectAsState()
     val paused by AppState.autoPaused.collectAsState()
+    val guideDone by AppState.guideDone.collectAsState()
+
+    // 홈을 떠나면 비교를 끝냄 (원음 쪽을 듣던 채로 잊고 두지 않게)
+    DisposableEffect(Unit) { onDispose { AppState.compare.value = false; AppState.bypass.value = false } }
 
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         LargeTitle("딸깍 EQ")
@@ -59,28 +68,32 @@ fun HomeScreen(modifier: Modifier, onOpenProfiles: () -> Unit, onOpenLink: () ->
             modifier = Modifier.fillMaxWidth().height(280.dp),
         )
 
+        if (!guideDone) GuideCard(profiles.isNotEmpty(), enabled, sessions, onTurnOn = { setEnabled(true) },
+            onSquig = onSquig, onOpenLink = onOpenLink, onOpenProfiles = onOpenProfiles)
+
         Card {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("EQ", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                    Hint(if (!enabled) "꺼짐" else if (paused) "쉬는 중" else "모든 앱 소리에 적용 중",
-                        if (enabled && paused) C.Orange else C.Text2)
+                    StatusLine(enabled, active?.name, processing, paused, output?.name, mode)
                 }
-                Switch(enabled, { setEnabled(it) }, enabled = active != null,
+                Switch(enabled, { setEnabled(it) }, enabled = active != null || enabled,
                     colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
-            }
-            if (!processing) {
-                VSpace(4)
-                Hint("⚠ 설정에서 '오디오 처리'가 꺼져 있어서 지금은 소리를 건드리지 않아요 (다른 EQ 앱에 양보 중).", C.Orange)
             }
         }
 
-        CrossfeedBanner(enabled)
+        DirectSetupBanner()
+        DspStatus(enabled, onOpenDsp)
+
+        if (active != null) {
+            SectionLabel("원음과 비교")
+            CompareCard(active, enabled && processing && !paused)
+        }
 
         SectionLabel("지금")
-        Card(onClick = onOpenProfiles) {
+        Card {
             KeyValue("출력", output?.name ?: "-")
-            KeyValue("프로필", active?.name ?: "없음", if (active == null) C.Text2 else C.Text)
+            ProfilePicker(profiles, active, onOpenProfile)
             if (active != null) {
                 // FIR 이 있으면 실제로 거는 게인 (FIR 만: FIR 게인, 더해서: 프리앰프 + FIR 게인)
                 KeyValue("프리앰프", "${fmtDb(if (active.firOnly) active.firGainDb else active.preamp + (if (active.hasFir) active.firGainDb else 0.0))} dB")
@@ -88,18 +101,10 @@ fun HomeScreen(modifier: Modifier, onOpenProfiles: () -> Unit, onOpenLink: () ->
                 if (clip > 0.05) Hint("⚠ 프리앰프가 부족해서 최대 ${"%.1f".format(clip)} dB 클리핑될 수 있어요. 프로필에서 자동 프리앰프를 켜 주세요.", C.Red)
             }
         }
-        if (active == null) {
-            Card {
-                Hint("아직 프로필이 없어요. PC 프로그램 내보내기 탭의 '폰으로 주고받기'로 받아 오세요.")
-                VSpace()
-                Button(onOpenLink, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text("PC 에서 받기") }
-            }
+        if (profiles.isEmpty() && guideDone) Card {
+            Hint("아직 프로필이 없어요.")
+            NewProfileRows(onSquig, onOpenLink, onOpenProfiles)
         }
-
-
-        SectionLabel("공간 음장")
-        SpatialCard()
-
 
         SectionLabel("적용 방식")
         ApplyModeCard(enabled, mode, sessions)
@@ -109,6 +114,126 @@ fun HomeScreen(modifier: Modifier, onOpenProfiles: () -> Unit, onOpenLink: () ->
 
 private const val NL_STR = "\n"
 
+/** 지금 실제로 걸리고 있는지 한 줄 (homeStatus) */
+@Composable
+private fun StatusLine(enabled: Boolean, profile: String?, processing: Boolean, paused: Boolean, output: String?, mode: String) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val running by AppState.serviceRunning.collectAsState()
+    val bypass by AppState.bypass.collectAsState()
+    val convRunning by AppState.convRunning.collectAsState()
+    val live by AppState.liveSessions.collectAsState()
+    val attached by AppState.attachedSessions.collectAsState()
+    val playing by AppState.playingApps.collectAsState()
+    val excluded by AppState.excludedApps.collectAsState()
+    val noCapSet by AppState.noCaptureApps.collectAsState()
+    val direct by AppState.directCapture.collectAsState()
+    val noCap = if (direct) emptySet() else noCapSet      // 직접 캡처면 막는 앱도 걸림
+    val dump = remember { ctx.checkSelfPermission(android.Manifest.permission.DUMP) == android.content.pm.PackageManager.PERMISSION_GRANTED }
+    var late by remember { mutableStateOf(false) }
+    LaunchedEffect(enabled, running) { late = false; if (enabled && !running) { kotlinx.coroutines.delay(2000); late = true } }
+    val (text, tone) = homeStatus(HomeState(enabled, profile, processing, paused, output, running, late, bypass, mode, convRunning,
+        live, attached, playing, dump, excluded, noCap)) { appLabel(ctx, it) }
+    Hint(text, when (tone) { Tone.OK -> C.Accent; Tone.WARN -> C.Orange; else -> C.Text2 })
+}
+
+/** 음량을 맞춘 채로 EQ ↔ 원음 */
+@Composable
+private fun CompareCard(p: com.ddalkkak.eq.model.Profile, can: Boolean) {
+    val compare by AppState.compare.collectAsState()
+    val bypass by AppState.bypass.collectAsState()
+    Card {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("음량 맞춰 비교", fontSize = 16.sp)
+                Hint("큰 쪽을 낮춰 음량을 맞춘 채로 EQ ↔ 원음")
+            }
+            Switch(compare, { AppState.compare.value = it; if (!it) AppState.bypass.value = false }, enabled = can || compare,
+                colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
+        }
+        if (compare && can) {
+            VSpace(10)
+            Segmented(listOf("eq" to "EQ", "orig" to "원음"), if (bypass) "orig" else "eq", { AppState.bypass.value = it == "orig" })
+            VSpace(6)
+            // DSP 는 컨볼루션에서만 프리앰프를 더 내림
+            val convOn by AppState.convRunning.collectAsState()
+            val sp by AppState.spatialOn.collectAsState()
+            val vtOn by AppState.vitalOn.collectAsState()
+            val vt by AppState.vital.collectAsState()
+            val rv by AppState.reverbOn.collectAsState()
+            val amt by AppState.reverbAmount.collectAsState()
+            val off = remember(p, convOn, sp, rv, amt, vtOn, vt) { p.loudnessOffsetDb(AppState.fir(p), if (convOn) AppState.dspHeadroomDb(p) else 0.0) }
+            val mag = "%.1f".format(kotlin.math.abs(off))
+            Hint(if (kotlin.math.abs(off) < 0.05) "두 쪽 음량이 같아요"
+                else if (off < 0) "EQ 쪽이 $mag dB 작아서 원음을 $mag dB 낮춰 맞췄어요"
+                else "EQ 쪽이 $mag dB 커서 EQ 를 $mag dB 낮춰 맞췄어요")
+        }
+    }
+}
+
+/** 지금 프로필 · 누르면 펼쳐서 바로 바꾸기 */
+@Composable
+private fun ProfilePicker(profiles: List<com.ddalkkak.eq.model.Profile>, active: com.ddalkkak.eq.model.Profile?, onOpenProfile: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+        .clickable(enabled = profiles.isNotEmpty()) { open = !open }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("프로필", color = C.Text2, fontSize = 15.sp)
+        Spacer(Modifier.width(12.dp))
+        Text(active?.name ?: if (profiles.isEmpty()) "없음" else "골라 주세요", fontSize = 15.sp, fontWeight = FontWeight.Medium,
+            color = if (active == null) C.Text2 else C.Text, textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f))
+        if (profiles.isNotEmpty()) androidx.compose.material3.Icon(
+            if (open) androidx.compose.material.icons.Icons.Filled.KeyboardArrowUp else androidx.compose.material.icons.Icons.Filled.KeyboardArrowDown,
+            if (open) "접기" else "프로필 바꾸기", tint = C.Accent)
+    }
+    if (open) {
+        for (p in profiles) {
+            val on = p.id == active?.id
+            Row(Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                .background(if (on) C.AccentSoft else androidx.compose.ui.graphics.Color.Transparent)
+                .clickable { if (!on) AppState.setActive(p.id); open = false }.padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(p.name, fontSize = 15.sp, color = if (on) C.Accent else C.Text, modifier = Modifier.weight(1f),
+                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+                if (on) Badge("사용 중")
+            }
+        }
+        if (active != null) TextButton({ onOpenProfile(active.id) }) { Text("'${active.name}' 열어서 고치기", color = C.Accent) }
+        Divider()
+        VSpace(4)
+    }
+}
+
+@Composable
+private fun NewProfileRows(onSquig: () -> Unit, onOpenLink: () -> Unit, onOpenProfiles: () -> Unit) {
+    ActionRow("내 이어폰 · 헤드폰 찾기 (추천)", "Squiglink 측정으로 폰에서 바로 만들어요", C.Accent, onSquig)
+    Divider()
+    ActionRow("PC 에서 받기", "PC 프로그램의 '폰으로 보정값 보내기'", onClick = onOpenLink)
+    Divider()
+    ActionRow("파일에서 가져오기 · 직접 만들기", "ParametricEQ.txt, FIR wav, 빈 프리셋", onClick = onOpenProfiles)
+}
+
+/** 처음 쓸 때: 프로필 → 켜기 → 재생. 실제로 걸리면 저절로 사라짐 */
+@Composable
+private fun GuideCard(hasProfile: Boolean, enabled: Boolean, sessions: Int, onTurnOn: () -> Unit,
+                      onSquig: () -> Unit, onOpenLink: () -> Unit, onOpenProfiles: () -> Unit) {
+    LaunchedEffect(hasProfile, enabled, sessions) { if (hasProfile && enabled && sessions > 0) AppState.finishGuide() }
+    @Composable
+    fun step(n: Int, title: String, done: Boolean, now: Boolean) = Text((if (done) "✔ " else "$n. ") + title, fontSize = 16.sp,
+        fontWeight = if (now) FontWeight.SemiBold else FontWeight.Normal, color = if (now) C.Text else C.Text2,
+        modifier = Modifier.padding(vertical = 4.dp))
+    Card {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("처음이세요? 세 단계면 돼요", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            TextButton({ AppState.finishGuide() }) { Text("닫기", color = C.Text2) }
+        }
+        step(1, "프로필 만들기", hasProfile, !hasProfile)
+        if (!hasProfile) NewProfileRows(onSquig, onOpenLink, onOpenProfiles)
+        step(2, "EQ 켜기", hasProfile && enabled, hasProfile && !enabled)
+        if (hasProfile && !enabled) Button(onTurnOn, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text("EQ 켜기") }
+        step(3, "음악 틀기", false, hasProfile && enabled)
+        if (hasProfile && enabled) Hint("이미 재생 중이었다면 한 번 멈췄다가 다시 틀어 주세요. 소리에 걸리면 이 안내는 사라져요.")
+    }
+}
+
 /** 적용 방식 (앱 세션 · 전역 · 컨볼루션) + 컨볼루션 시작 */
 @Composable
 private fun ApplyModeCard(enabled: Boolean, mode: String, sessions: Int) {
@@ -117,8 +242,15 @@ private fun ApplyModeCard(enabled: Boolean, mode: String, sessions: Int) {
     val live by AppState.liveSessions.collectAsState()
     var convMsg by remember { androidx.compose.runtime.mutableStateOf("") }
     val startConv = rememberConvStarter { convMsg = it }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val direct by com.ddalkkak.eq.engine.DirectStart.state.collectAsState()
+    val granted = direct == com.ddalkkak.eq.engine.DirectStart.State.ON
+    LaunchedEffect(Unit) { com.ddalkkak.eq.engine.DirectStart.refresh(ctx) }
     Card {
-        Segmented(listOf("session" to "앱 세션 (권장)", "global" to "전역", "conv" to "컨볼루션"), mode, { AppState.setAttachMode(it) })
+        Segmented(listOf("session" to "앱 세션 (권장)", "global" to "전역", "conv" to "컨볼루션"), mode, {
+            AppState.setAttachMode(it)
+            if (it == "conv" && granted && enabled && !convRunning) startConv()      // 동의가 필요 없으니 바로
+        })
         VSpace(8)
         when (mode) {
             "session" -> {
@@ -130,11 +262,14 @@ private fun ApplyModeCard(enabled: Boolean, mode: String, sessions: Int) {
             }
             "global" -> Hint("모든 소리에 한 번에 걸어요. 기기에 따라 안 될 수 있어요.")
             else -> {
-                Hint("재생 소리를 캡처해 PEQ 를 그대로 걸어요. PC 와 똑같은 소리, 약 0.1초 지연. 크로스피드 · 리버브는 이 모드에서만 걸려요 (좌우를 섞어야 해서).")
+                Hint("재생 소리를 캡처해 PEQ 를 그대로 걸어요. PC 와 똑같은 소리, 약 0.1초 지연. DSP(크로스피드 · 리버브)는 이 모드에서만 걸려요.")
                 More("주의할 점") {
-                    Hint(listOf(
+                    if (granted) Hint(listOf(
+                        "· 스포티파이처럼 캡처를 막는 앱에도 걸려요 ('모든 앱 컨볼루션' 켜짐). 캡처 동의는 필요 없어요",
+                        "· 컨볼루션을 끌 때 재생 중인 음악이 한 번 멈출 수 있어요",
+                    ).joinToString(NL_STR)) else Hint(listOf(
                         "· 시작할 때마다 '화면·소리 캡처' 동의가 필요해요",
-                        "· 캡처를 막는 앱(스포티파이 등)은 자동으로 일반 EQ 로 처리해요",
+                        "· 캡처를 막는 앱(스포티파이 등)은 자동으로 일반 EQ 로 처리해요. 설정 → '모든 앱 컨볼루션'을 켜면 이런 앱도 걸리고 동의도 필요 없어요",
                         "· 원래 소리를 끄려면 DUMP 권한이 필요해요 (설정 → 진단)",
                         "· 안드로이드 15+: 캡처 중 알림 내용이 가려져요 → 개발자 옵션 '화면 공유 보호 사용 안 함'",
                     ).joinToString(NL_STR))
@@ -142,55 +277,15 @@ private fun ApplyModeCard(enabled: Boolean, mode: String, sessions: Int) {
                 VSpace(6)
                 if (convRunning) {
                     KeyValue("컨볼루션", "동작 중 · 재생 앱 ${sessions}개", C.Text)
+                    if (!granted && direct != com.ddalkkak.eq.engine.DirectStart.State.NONE) Hint("모든 앱 컨볼루션: " + directStatus(direct, true, ""), C.Orange)
                     if (convRms < 1e-5f && live.isNotEmpty()) Hint("지금 캡처되는 소리가 없어요")
                 } else {
                     KeyValue("컨볼루션", "꺼짐 — 지금은 일반 EQ 로 동작", C.Orange)
+                    if (!granted && direct != com.ddalkkak.eq.engine.DirectStart.State.NONE) Hint("모든 앱 컨볼루션: " + directStatus(direct, true, ""), C.Orange)
                     OutlinedButton({ convMsg = ""; startConv() }) { Text("컨볼루션 시작", color = C.Accent) }
                 }
                 if (convMsg.isNotEmpty()) Hint(convMsg, C.Red)
             }
         }
-    }
-}
-
-/**
- * 크로스피드가 지금 나오는 소리에 실제로 걸리는지 (캡처 입력 크기로 판단, 1초마다 갱신). 꺼져 있으면 안 보임.
- * 걸리는 중: 강조색 바탕 + 깜빡이는 점, 켜졌는데 소리 없음: 회색. 캡처가 막힌 앱이 열려 있으면 이름을 알려 줌.
- */
-@Composable
-private fun CrossfeedBanner(enabled: Boolean) {
-    val spatialOn by AppState.spatialOn.collectAsState()
-    val convOn by AppState.convRunning.collectAsState()
-    val rms by AppState.convInputRms.collectAsState()
-    val noCap by AppState.noCaptureApps.collectAsState()
-    val playing by AppState.playingApps.collectAsState()
-    val reverbOn by AppState.reverbOn.collectAsState()
-    val reverbAmt by AppState.reverbAmount.collectAsState()
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    if (!(enabled && spatialOn && convOn)) return
-    val hearing = rms > 1e-4f
-    val pulse by androidx.compose.animation.core.rememberInfiniteTransition(label = "cf").animateFloat(
-        0.35f, 1f, androidx.compose.animation.core.infiniteRepeatable(
-            androidx.compose.animation.core.tween(900), androidx.compose.animation.core.RepeatMode.Reverse), label = "dot")
-    val bg by androidx.compose.animation.animateColorAsState(if (hearing) C.AccentSoft else C.Card, label = "bg")
-    Column(
-        Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
-            .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).background(bg)
-            .padding(horizontal = 16.dp, vertical = 14.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(12.dp).clip(androidx.compose.foundation.shape.CircleShape)
-                .background(if (hearing) C.Accent.copy(alpha = pulse) else C.Text2.copy(alpha = 0.5f)))
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(if (hearing) "HRTF 크로스피드 적용 중" else "HRTF 크로스피드 대기 중",
-                    fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = if (hearing) C.Accent else C.Text)
-                Hint((if (hearing) "지금 나오는 소리에 걸리고 있어요" else "캡처되는 소리가 없어요") +
-                    (if (reverbOn) " · 리버브 ${reverbAmt.roundToInt()}%" else ""))
-            }
-        }
-        // 지금 소리를 내는 앱만 (멈추거나 닫은 앱은 안 보임)
-        val blocked = playing.filter { it in noCap }.sorted().map { appLabel(ctx, it) }
-        if (blocked.isNotEmpty()) { VSpace(6); Hint("${blocked.joinToString(" · ")}: 캡처가 막힌 앱이라 크로스피드 없이 나와요", C.Orange) }
     }
 }

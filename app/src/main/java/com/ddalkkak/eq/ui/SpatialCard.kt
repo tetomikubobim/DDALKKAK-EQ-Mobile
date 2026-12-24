@@ -2,8 +2,6 @@ package com.ddalkkak.eq.ui
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -35,16 +33,12 @@ fun SpatialCard() {
     if (SpatialFx.model == null) return
     val spatialOn by AppState.spatialOn.collectAsState()
     val reverbOn by AppState.reverbOn.collectAsState()
-    val convOn by AppState.convRunning.collectAsState()
-    val mode by AppState.attachMode.collectAsState()
-    var ask by remember { mutableStateOf(false) }
     var convMsg by remember { mutableStateOf("") }
     // 캡처를 못 열면(동의 안 함 등) 크로스피드도 끔
-    val startConv = rememberConvStarter { convMsg = it; AppState.setSpatialOn(false) }
+    val withConv = rememberDspStarter { convMsg = it; AppState.setSpatialOn(false) }
 
     fun setOn(on: Boolean) {
-        if (on && !convOn) { ask = true; return }
-        AppState.setSpatialOn(on)
+        if (on) withConv { convMsg = ""; AppState.setSpatialOn(true) } else AppState.setSpatialOn(false)
     }
 
     Card {
@@ -70,32 +64,6 @@ fun SpatialCard() {
                 "좌우 소리를 섞어야 해서 컨볼루션 모드에서만 걸려요.")
         }
         if (convMsg.isNotEmpty()) Hint(convMsg, C.Red)
-    }
-
-    if (ask) {
-        AlertDialog(
-            onDismissRequest = { ask = false },
-            title = { Text("컨볼루션 모드로 바꿀까요?") },
-            text = {
-                Text(listOf(
-                    "크로스피드는 좌우 소리를 섞어야 해서 컨볼루션(재생 소리 캡처) 모드에서만 걸려요. 안드로이드의 일반 EQ(앱 세션 · 전역)는 채널마다 따로만 처리해서 좌우를 섞을 수 없어요.",
-                    "",
-                    "· 시작할 때마다 '화면·소리 캡처' 동의가 필요해요 (녹음 권한은 처음 한 번 — 마이크는 안 써요)",
-                    "· 소리가 약 0.1초 늦게 나와요 (영상은 살짝 어긋날 수 있어요)",
-                    "· 캡처를 막는 앱(스포티파이 등)은 크로스피드 없이 일반 EQ 로 나와요",
-                    "· 원래 소리를 끄려면 DUMP 권한이 필요해요 (설정 → 진단)",
-                ).joinToString("\n"), fontSize = 14.sp)
-            },
-            confirmButton = {
-                TextButton({
-                    ask = false; convMsg = ""
-                    if (mode != "conv") AppState.setAttachMode("conv")
-                    AppState.setSpatialOn(true)
-                    startConv()
-                }) { Text(if (mode == "conv") "시작" else "바꾸고 시작", color = C.Accent) }
-            },
-            dismissButton = { TextButton({ ask = false }) { Text("취소") } },
-        )
     }
 }
 

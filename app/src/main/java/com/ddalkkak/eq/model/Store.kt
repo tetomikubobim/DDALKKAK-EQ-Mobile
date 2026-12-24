@@ -4,10 +4,9 @@ import android.content.Context
 import org.json.JSONObject
 import java.io.File
 
-/** 프로필 파일 · IR · 앱 설정 (filesDir). */
+/** 프로필 파일 · 사용자 FIR · 앱 설정 (filesDir). */
 class Store(private val ctx: Context) {
     private val profDir = File(ctx.filesDir, "profiles").apply { mkdirs() }
-    private val irDir = File(ctx.filesDir, "ir").apply { mkdirs() }
     private val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
 
     fun loadProfiles(): List<Profile> = profDir.listFiles { f -> f.extension == "json" }.orEmpty()
@@ -22,12 +21,11 @@ class Store(private val ctx: Context) {
 
     fun delete(p: Profile) {
         File(profDir, "${p.id}.json").delete()
-        irDir.listFiles { f -> f.name.startsWith(p.id + "_") }?.forEach { it.delete() }
         firFile(p.id).delete()
     }
 
-    fun irFile(id: String, rate: Int) = File(irDir, "${id}_$rate.wav")
-    /** 리버브 FIR (입력 L / R 마다 스테레오 wav). irDir 에 있어서 지우기·백업이 같이 됨 */
+    /** v1.3.0 까지 PC 에서 받아 두기만 하고 쓰지 않던 컨볼루션 IR (IR 은 폰이 필터로 직접 만듦) → 지워서 공간을 비움 */
+    fun dropUnusedIrs() { File(ctx.filesDir, "ir").deleteRecursively() }
 
     // ----- 크로스피드 · 리버브 (앱 설정: 측정과 무관해서 프로필과 따로) -----
     var spatialOn: Boolean
@@ -40,6 +38,21 @@ class Store(private val ctx: Context) {
     var reverbAmount: Float
         get() = prefs.getFloat("reverbAmount", -1f)
         set(v) = prefs.edit().putFloat("reverbAmount", v).apply()
+
+    // ----- Vital DSP (앱 설정, 프로필과 따로) -----
+    var vitalOn: Boolean
+        get() = prefs.getBoolean("vitalOn", false)
+        set(v) = prefs.edit().putBoolean("vitalOn", v).apply()
+    var vital: com.ddalkkak.eq.dsp.VitalSettings
+        get() = runCatching { vitalFromJson(JSONObject(prefs.getString("vital", null)!!)) }.getOrDefault(com.ddalkkak.eq.dsp.VitalSettings())
+        set(v) = prefs.edit().putString("vital", v.toJson().toString()).apply()
+
+    var deesserOn: Boolean
+        get() = prefs.getBoolean("deesserOn", false)
+        set(v) = prefs.edit().putBoolean("deesserOn", v).apply()
+    var deesser: com.ddalkkak.eq.dsp.DeEsserSettings
+        get() = com.ddalkkak.eq.dsp.DeEsserSettings().let { d -> d.copy(prefs.getInt("deesserAmount", d.amount), prefs.getInt("deesserFreq", d.freq)).clean() }
+        set(v) = prefs.edit().putInt("deesserAmount", v.amount).putInt("deesserFreq", v.freq).apply()
 
     /** 화면 테마: system | light | dark */
     var theme: String
@@ -83,12 +96,21 @@ class Store(private val ctx: Context) {
         get() = prefs.getBoolean("askedBattery", false)
         set(v) = prefs.edit().putBoolean("askedBattery", v).apply()
 
+    /** 홈의 첫 사용 안내를 끝냄 (처음부터: 예전에 EQ 를 켜 본 적이 있으면 끝낸 걸로) */
+    var guideDone: Boolean
+        get() = prefs.getBoolean("guideDone", askedBattery)
+        set(v) = prefs.edit().putBoolean("guideDone", v).apply()
+
     /** 오디오 처리 (끄면 다른 EQ 앱에 양보: 소리를 전혀 건드리지 않음) */
     var processing: Boolean
         get() = prefs.getBoolean("processing", true)
         set(v) = prefs.edit().putBoolean("processing", v).apply()
 
     /** 상태 표시줄 아이콘 숨기기 (알림 중요도 '최소') */
+    /** PC 리모컨을 씀 (리모컨 탭 오른쪽 위 스위치) */
+    var remoteOn: Boolean
+        get() = prefs.getBoolean("remoteOn", true)
+        set(v) = prefs.edit().putBoolean("remoteOn", v).apply()
     var hideIcon: Boolean
         get() = prefs.getBoolean("hideIcon", false)
         set(v) = prefs.edit().putBoolean("hideIcon", v).apply()
@@ -104,6 +126,11 @@ class Store(private val ctx: Context) {
             val o = JSONObject(s); o.keys().asSequence().associateWith { o.getLong(it) }
         } ?: emptyMap()
         set(v) = prefs.edit().putString("seen", JSONObject(v).toString()).apply()
+
+    /** 한 번에 1분 넘게 소리를 낸 앱 (앱 목록에서 알림음만 내는 앱과 가르려고) */
+    var longApps: Set<String>
+        get() = prefs.getStringSet("longApps", emptySet())!!.toSet()
+        set(v) = prefs.edit().putStringSet("longApps", v).apply()
 
     /** DynamicsProcessing 처리 단위 (ms). 길수록 저음 해상도↑ 지연↑ */
     var dpFrameMs: Float

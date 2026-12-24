@@ -19,7 +19,8 @@ import java.net.URL
 object LinkClient {
     const val PORT_DISCOVERY = 47810
 
-    class LinkException(msg: String) : IOException(msg)
+    /** fromPc: PC 를 찾았는데 PC 가 안 된다고 함 (못 찾은 게 아님) */
+    class LinkException(msg: String, val fromPc: Boolean = false) : IOException(msg)
 
     /** ddeq://pair?v=1&id=..&t=..&p=..&h=ip1,ip2&n=.. → Pairing */
     fun parseQr(text: String): Pairing {
@@ -47,13 +48,47 @@ object LinkClient {
         try {
             when (c.responseCode) {
                 200 -> return c.inputStream.use { it.readBytes() }
-                401 -> throw LinkException("PC 가 거절했어요 — PC 에서 페어링을 초기화했다면 QR 을 다시 찍어 주세요")
+                401 -> throw LinkException("PC 가 거절했어요 — PC 에서 페어링을 초기화했다면 QR 을 다시 찍어 주세요", true)
+                403 -> throw LinkException(if (path.startsWith("/v1/remote")) REMOTE_OFF else CLOSED, true)
                 else -> throw LinkException("PC 응답 ${c.responseCode}")
             }
         } finally {
             c.disconnect()
         }
     }
+
+    private const val CLOSED = "PC 에서 '폰으로 보정값 보내기' 창을 열어 주세요"
+    private const val REMOTE_OFF = "PC 딸깍EQ 의 ⚙ 설정 → 폰 앱 → '폰 리모컨 허용'을 켜 주세요"
+
+    /** 리모컨 (GET · POST /v1/remote): cmd 가 null 이면 상태만. 답은 상태 JSON */
+    fun remote(p: Pairing, cmd: JSONObject?): String {
+        val h = p.hosts.first()
+        if (!isPrivate(h)) throw LinkException("사설망 주소가 아니에요: $h")
+        val c = URL("http://$h:${p.port}/v1/remote").openConnection() as HttpURLConnection
+        c.connectTimeout = 2000
+        c.readTimeout = 4000
+        c.setRequestProperty("Authorization", "Bearer ${p.token}")
+        try {
+            if (cmd != null) {
+                c.requestMethod = "POST"
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                c.outputStream.use { it.write(cmd.toString().toByteArray(Charsets.UTF_8)) }
+            }
+            return when (val code = c.responseCode) {
+                200 -> c.inputStream.use { String(it.readBytes()) }
+                400 -> remote(p, null)                     // 그 사이 없어진 모드 등: 지금 상태로
+                401 -> throw LinkException("PC 가 거절했어요 — PC 에서 페어링을 초기화했다면 QR 을 다시 찍어 주세요", true)
+                403 -> throw LinkException(REMOTE_OFF, true)
+                404 -> throw LinkException("PC 딸깍EQ 를 2.2.0 이상으로 업데이트해 주세요", true)
+                else -> throw LinkException("PC 응답 $code")
+            }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    fun remoteCover(p: Pairing): ByteArray = get(p.hosts.first(), p.port, "/v1/remote/cover", p.token)
 
     /** 이 PC 를 찾음: 마지막 주소들 → UDP 찾기. 찾으면 주소가 갱신된 Pairing. */
     fun locate(p: Pairing): Pairing {
@@ -67,7 +102,7 @@ object LinkClient {
             }
         }
         val found = discover(p.pcId) ?: throw LinkException(
-            "PC 를 못 찾았어요. PC 에서 '폰으로 주고받기' 창을 열어 두고, 같은 와이파이인지 확인해 주세요")
+            "PC 를 못 찾았어요. PC 에서 '폰으로 보정값 보내기' 창을 열어 두고, 같은 와이파이인지 확인해 주세요")
         return p.copy(hosts = listOf(found.first) + (p.hosts - found.first), port = found.second)
     }
 
@@ -125,6 +160,7 @@ object LinkClient {
                 }
                 409 -> Upload.Exists(p)
                 401 -> throw LinkException("PC 가 거절했어요 — PC 에서 페어링을 초기화했다면 QR 을 다시 찍어 주세요")
+                403 -> throw LinkException(CLOSED, true)
                 404, 405 -> throw LinkException("PC 프로그램이 받기를 지원하지 않아요 — PC 프로그램을 최신으로 업데이트해 주세요")
                 else -> throw LinkException("PC 응답 ${c.responseCode}: " +
                     runCatching { JSONObject(String(c.errorStream.readBytes())).optString("error") }.getOrDefault(""))
@@ -134,10 +170,13 @@ object LinkClient {
         }
     }
 
-    /** 묶음의 spatial(크로스피드)은 안 받음 — 같은 모델이 앱에 내장돼 있고 앱 설정으로 따로 켬 */
-    data class Received(val pairing: Pairing, val info: JSONObject, val bundle: JSONObject, val irs: Map<Int, ByteArray>)
+    /**
+     * 묶음의 spatial(크로스피드)은 안 씀 — 같은 모델이 앱에 내장돼 있고 앱 설정으로 따로 켬.
+     * convolution(IR wav)도 안 받음 — 컨볼루션 모드는 필터로 IR 을 직접 만듦 (Convolver.irFor)
+     */
+    data class Received(val pairing: Pairing, val info: JSONObject, val bundle: JSONObject)
 
-    /** 찾고 → 묶음 + IR 받기. */
+    /** 찾고 → 묶음 받기. */
     fun fetch(p0: Pairing, onStep: (String) -> Unit = {}): Received {
         onStep("PC 찾는 중…")
         val p = locate(p0)
@@ -145,15 +184,6 @@ object LinkClient {
         val info = JSONObject(String(get(h, p.port, "/v1/info", p.token)))
         onStep("보정값 받는 중…")
         val bundle = JSONObject(String(get(h, p.port, "/v1/bundle", p.token)))
-        val irs = LinkedHashMap<Int, ByteArray>()
-        val conv = bundle.optJSONArray("convolution")
-        if (conv != null) {
-            for (i in 0 until conv.length()) {
-                val c = conv.getJSONObject(i)
-                onStep("컨볼루션 IR 받는 중… (${c.getInt("rate") / 1000.0}k)")
-                irs[c.getInt("rate")] = get(h, p.port, c.getString("path"), p.token)
-            }
-        }
-        return Received(p, info, bundle, irs)
+        return Received(p, info, bundle)
     }
 }

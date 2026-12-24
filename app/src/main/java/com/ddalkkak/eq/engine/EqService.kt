@@ -38,6 +38,7 @@ class EqService : Service() {
     private var watcher: SessionWatcher? = null
     private val live = LinkedHashMap<Int, String>()      // 지금 살아 있는 세션 → 패키지 ("" = 모름)
     private val reported = HashSet<Int>()                // 붙이기 실패를 이미 기록한 세션
+    private var ready = false                            // 포그라운드로 시작됨
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, i: Intent?) {
@@ -101,8 +102,8 @@ class EqService : Service() {
                 val want = whyNot(pkg) == null
                 // 컨볼루션 중: 캡처되는 앱은 원래 소리를 끄고(캡처본에 IR), 캡처 안 되는 앱은 일반 EQ
                 // 캡처를 시작하기 전부터 있던 재생은 캡처 경로로 안 넘어와서(앱이 새로 재생을 만들어야 넘어옴) 일반 EQ 로 둠
-                val mute = want && convOn && pkg !in AppState.noCaptureApps.value && s !in preConvSessions
-                if (want) engine.attach(s, mute)          // 이미 붙어 있으면 값만 (EQ ↔ 음소거)
+                val mute = want && convOn && !directPass && pkg !in AppState.noCaptureApps.value && s !in preConvSessions
+                if (want) engine.attach(s, mute, directPass)          // 이미 붙어 있으면 값만 (EQ ↔ 음소거 ↔ 통과)
                 else if (s in engine.sessions) engine.detach(s)
             }
             // 전역에서 넘어왔으면: 앱별 효과를 다 붙인 뒤에 세션 0 을 뗌
@@ -120,8 +121,12 @@ class EqService : Service() {
     override fun onCreate() {
         super.onCreate()
         AppState.init(this)
-        startAsForeground()
+        // 시스템이 백그라운드에서 다시 살린 경우 등: 포그라운드가 거부되면 조용히 끝냄 (앱을 열거나 알림의 '켜기'로 다시 시작)
+        if (!startAsForeground()) { Notifier.showOff(this, true); stopSelf(); return }
+        ready = true
+        AppState.serviceReady()
         AppState.serviceRunning.value = true
+        if (AppState.enabled.value) Notifier.showOff(this, false)
         val f = IntentFilter().apply {
             addAction(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
             addAction(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION)
@@ -141,7 +146,12 @@ class EqService : Service() {
         }
         scope.launch {
             // 자동으로 쉬면 컨볼루션(재생 캡처)도 멈춤 (원래 소리 그대로)
-            AppState.autoPaused.collect { if (it && conv != null) stopConv() }
+            AppState.autoPaused.collect { if (!it) resumeDirect() else if (conv != null) stopConv() }
+        }
+        scope.launch { DirectStart.state.collect { if (it == DirectStart.State.ON) resumeDirect() } }
+        scope.launch(Dispatchers.IO) {
+            // 재부팅 · 업데이트로 풀린 직접 캡처 권한을 조건이 맞을 때 스스로 다시 켬 (켜지면 앱이 다시 시작됨)
+            while (true) { kotlinx.coroutines.delay(2000); runCatching { DirectStart.tick(applicationContext) } }
         }
         scope.launch {
             // 취향 고르기 중이면 후보(preview)를 지금 프로필 대신. 개인화 테스트 중(testing)이면 끔 (테스트 소리에 EQ 를 직접 걸어서)
@@ -159,17 +169,19 @@ class EqService : Service() {
         scope.launch {
             // 컨볼루션 시작/끝 · 캡처 안 되는 앱이 바뀌면 세션마다 음소거/EQ 를 다시 고름 (+ 캡처 대상도 다시)
             combine(AppState.convRunning, AppState.noCaptureApps) { _, _ -> Unit }.collect {
-                synchronized(this@EqService) { reconcile(); if (conv != null) conv?.start(excludedUids()) }
+                synchronized(this@EqService) { reconcile(); refreshCapture() }
             }
         }
         scope.launch {
-            // 컨볼루션 IR: 프로필·비교 상태·크로스피드 프리앰프가 바뀌면 다시 만듦
+            // 컨볼루션 IR: 프로필·비교 상태·DSP 프리앰프가 바뀌면 다시 만듦
             combine(AppState.current(), AppState.compare, AppState.bypass, AppState.convRunning) { prof, cmp, byp, on ->
                 if (on) Triple(prof, cmp, byp) else null
-            }.combine(spatialHeadroom()) { a, hr -> a?.let { it to hr } }.distinctUntilChanged().collect { a ->
+            }.combine(dspSetting()) { a, dsp -> a?.let { t -> Triple(t, t.first?.let(AppState::dspHeadroomDb) ?: 0.0, dsp) } }   // dsp 까지 넣어야 프리앰프가 같아도 DSP 값이 전해짐
+            .distinctUntilChanged().collect { a ->
                 val c = conv ?: return@collect
-                val (t, hr) = a ?: return@collect
+                val (t, hr, _) = a ?: return@collect
                 val p = t.first ?: return@collect
+                applyTone(c, p, hr, t.second && t.third)
                 val ir = convIr(p, t.second, t.third, hr)
                 // 같은 IR 이면 그대로 (리버브 양만 바꿨을 때 등 — 새로 만들면 컨볼루션 기록이 지워져 딸깍 소리)
                 val last = lastIr
@@ -188,19 +200,17 @@ class EqService : Service() {
         }
         scope.launch {
             // 제외한 앱이 바뀌면 캡처를 다시 (제외 앱은 캡처에서도 빼서 원래 소리 그대로)
-            AppState.excludedApps.collect { if (conv != null) synchronized(this@EqService) { conv?.start(excludedUids()) } }
+            AppState.excludedApps.collect { refreshCapture() }
         }
+        scope.launch { AppState.limiter.collect { conv?.limiterOn = it } }
         scope.launch {
-            var silent = 0
+            val watch = CaptureWatch()
             while (true) {
                 kotlinx.coroutines.delay(1000)
                 val c = conv
                 AppState.convInputRms.value = c?.inputRms ?: 0f
-                silent = if (c != null && c.inputRms < 1e-6f) silent + 1 else 0
-                if (silent >= 3) {
-                    silent = 0
-                    detectNoCapture()
-                }
+                if (c == null) { watch.reset(); continue }
+                if (watch.tick(c.inputRms, mutedApps().values.toSet(), AppState.playingApps.value)) detectNoCapture(watch)
             }
         }
         scope.launch {
@@ -242,17 +252,22 @@ class EqService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!ready) return START_NOT_STICKY
+        AppState.serviceReady()
         when (intent?.action) {
             ACTION_CONV_START -> {
                 val code = intent.getIntExtra("code", 0)
                 val data = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra("data", Intent::class.java)
                     else @Suppress("DEPRECATION") intent.getParcelableExtra("data")
-                if (data != null) startConv(code, data)
+                if (data != null || PrivAudio.granted(this)) startConv(code, data)
             }
-            Notifier.ACTION_STOP -> { AppState.setEnabled(false); stopSelf() }
-            Notifier.ACTION_START -> if (AppState.active != null) AppState.setEnabled(true) else stopSelf()
+            ACTION_CONV_STOP -> convEnded("직접 캡처를 꺼서 일반 EQ 로 돌아감")
+            Notifier.ACTION_STOP -> AppState.setEnabled(false)
+            Notifier.ACTION_START -> if (AppState.active != null) AppState.setEnabled(true)
             Notifier.ACTION_SPATIAL -> AppState.setSpatialOn(!AppState.spatialOn.value)
         }
+        // 켜자마자 끈 경우도 여기서 끝냄 (뒤에 다시 켠 요청이 있으면 startId 가 달라서 안 멈춤)
+        if (!AppState.enabled.value) { stopSelf(startId); return START_NOT_STICKY }
         return START_STICKY
     }
 
@@ -271,10 +286,15 @@ class EqService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     // ----- 알림 -----
-    private fun startAsForeground() {
+    private fun startAsForeground(): Boolean = try {
         val n = Notifier.build(this, true, AppState.active?.name ?: "프로필 없음", paused = AppState.autoPaused.value)
         if (Build.VERSION.SDK_INT >= 34) startForeground(Notifier.ID_ON, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(Notifier.ID_ON, n)
+        true
+    } catch (e: Exception) {
+        android.util.Log.e("EqService", "포그라운드 시작 거부", e)
+        AppState.logSession("(서비스)", 0, "열림", "시작 거부됨: ${e.javaClass.simpleName}")
+        false
     }
 
     // ----- 컨볼루션 -----
@@ -285,12 +305,27 @@ class EqService : Service() {
     private val preConvSessions = HashSet<Int>()
     private var projection: android.media.projection.MediaProjection? = null
 
-    private fun excludedUids(): List<Int> = (AppState.excludedApps.value + AppState.noCaptureApps.value).mapNotNull {
+    /** 직접 캡처 중: 앱별 효과가 걸린 뒤 소리가 들어오므로 EQ 를 통과로 둠 (EQ 가 두 번 걸리지 않게) */
+    private var directPass = false
+
+    private fun excludedUids(direct: Boolean): List<Int> = (AppState.excludedApps.value + if (direct) emptySet() else AppState.noCaptureApps.value).mapNotNull {
         runCatching { packageManager.getPackageUid(it, 0) }.getOrNull()
     }
 
     private fun spatialSetting() = combine(AppState.spatialOn, AppState.reverbOn, AppState.reverbAmount) { on, rv, amt -> Triple(on, rv, amt) }
-    private fun spatialHeadroom() = spatialSetting().map { (on, rv, amt) -> SpatialFx.headroomDb(on, rv, amt) }
+    /** DSP 설정 가운데 아무거나 바뀌면 */
+    private fun dspSetting() = combine(spatialSetting(), AppState.vitalOn, AppState.vital, AppState.vitalBypass,
+        combine(AppState.deesserOn, AppState.deesser) { on, d -> on to d }) { s, on, v, byp, de -> listOf<Any>(s, on, v, byp, de) }
+
+    /** Vital DSP · 디에서 (앱 설정). Vital 을 빼고 비교 중이면 처리만 빼고 프리앰프는 그대로 */
+    private fun applyTone(c: ConvEngine, p: com.ddalkkak.eq.model.Profile, headroomDb: Double, off: Boolean) {
+        val level = p.appliedPreamp(AppState.fir(p)) - headroomDb
+        val vital = AppState.vital.value.takeIf { !off && AppState.vitalOn.value && !AppState.vitalBypass.value }
+        val de = AppState.deesser.value.takeIf { !off && AppState.deesserOn.value }
+        android.util.Log.i("EqService", "DSP: Vital ${vital != null} · 디에서 ${de?.amount ?: "꺼짐"} · 프리앰프 %.1f dB (DSP 몫 %.1f)".format(level, headroomDb))
+        c.setVital(vital, level)
+        c.setDeesser(de, level)
+    }
 
     /** 크로스피드·리버브 (내장 모델, 앱 설정). off: 원음 비교 중 · 크로스피드 끄고 비교 중 */
     private fun applySpatial(c: ConvEngine, off: Boolean) {
@@ -302,20 +337,20 @@ class EqService : Service() {
     }
 
     /** 컨볼루션 IR: PEQ + 좌우 + 프리앰프 (비교 모드면 음량 맞춤 게인, 원음 쪽은 델타 IR).
-     *  크로스피드(+리버브)를 쓰면 그게 더할 수 있는 만큼(headroom) 프리앰프를 더 내림 */
+     *  DSP 를 쓰면 그게 더할 수 있는 만큼(headroom) 프리앰프를 더 내림 */
     private fun convIr(p: com.ddalkkak.eq.model.Profile, compare: Boolean, bypass: Boolean,
-                       spatialHeadroomDb: Double = AppState.spatialHeadroomDb()): List<FloatArray> {
-        // 크로스피드를 쓰면 프리앰프를 더 내림 → 꺼짐 비교 음량도 그 프리앰프 기준으로
-        val pre = p.preamp - spatialHeadroomDb
-        val off = if (compare) com.ddalkkak.eq.dsp.Eq.compareGains(com.ddalkkak.eq.dsp.Eq.loudnessOffsetDb(p.filters, pre, p.channels()))
-            else 0.0 to 0.0
+                       headroomDb: Double = AppState.dspHeadroomDb(p)): List<FloatArray> {
+        // DSP 를 쓰면 프리앰프를 더 내림 → 꺼짐 비교 음량도 그 프리앰프 기준으로
+        val pre = p.preamp - headroomDb
+        val fir = AppState.fir(p)
+        val off = if (compare) com.ddalkkak.eq.dsp.Eq.compareGains(p.loudnessOffsetDb(fir, headroomDb)) else 0.0 to 0.0
         if (compare && bypass) {
             val g = Math.pow(10.0, off.second / 20).toFloat()
             return listOf(FloatArray(512).also { it[0] = g }, FloatArray(512).also { it[0] = g })
         }
-        val fir = AppState.fir(p) ?: return com.ddalkkak.eq.dsp.Convolver.irFor(p.filters, pre + off.first, p.channels())
+        if (fir == null) return com.ddalkkak.eq.dsp.Convolver.irFor(p.filters, pre + off.first, p.channels())
         // 사용자 FIR: (PEQ + 좌우 + 프리앰프 IR) * FIR, 또는 FIR 만이면 (좌우 IR) * FIR
-        val base = if (p.firOnly) com.ddalkkak.eq.dsp.Convolver.irFor(emptyList(), off.first - spatialHeadroomDb, p.channels())
+        val base = if (p.firOnly) com.ddalkkak.eq.dsp.Convolver.irFor(emptyList(), off.first - headroomDb, p.channels())
             else com.ddalkkak.eq.dsp.Convolver.irFor(p.filters, pre + off.first, p.channels())
         val g = Math.pow(10.0, p.firGainDb / 20).toFloat()
         return base.mapIndexed { c, h ->
@@ -340,49 +375,112 @@ class EqService : Service() {
         }
     }
 
-    /** 캡처가 3초째 비어 있는데 재생 중(started)인 음소거 앱이 있으면 → 그 앱은 캡처를 막는 앱 */
-    private fun detectNoCapture() {
+    /** 원래 소리를 꺼 둔 세션 → 앱 (앱을 모르는 세션은 뺌) */
+    @Synchronized
+    private fun mutedApps(): Map<Int, String> = live.filter { (s, pkg) -> pkg.isNotBlank() && engine.isMuted(s) }
+
+    /** 캡처가 비어 있는데 재생 중(started)인 음소거 앱이 있으면 → 캡처를 막는 앱인지 판단 (CaptureWatch) */
+    private fun detectNoCapture(watch: CaptureWatch) {
         if (!AudioInfo.hasDump(this)) return
         val txt = runCatching {
             val p = ProcessBuilder("dumpsys", "audio").redirectErrorStream(true).start()
             p.inputStream.bufferedReader().readText().also { p.waitFor() }
         }.getOrDefault("")
         val started = AudioInfo.parsePlayback(txt).filter { it.second == "started" }.map { it.third }.toSet()
-        val culprits = synchronized(this) { live.filter { (s, pkg) -> s in started && engine.isMuted(s) && pkg.isNotBlank() }.values.toSet() }
-        for (pkg in culprits) {
-            AppState.markNoCapture(pkg, true)
-            AppState.logSession(pkg, 0, "컨볼루션", "캡처가 안 되는 앱 → 일반 EQ 로 처리")
+        for ((pkg, keep) in watch.judge(mutedApps().filterKeys { it in started }.values.toSet())) {
+            AppState.markNoCapture(pkg, true, keep)
+            AppState.logSession(pkg, 0, "컨볼루션", if (keep) "캡처가 안 되는 앱 → 일반 EQ 로 처리" else "캡처가 오래 비어 있음 → 이번만 일반 EQ 로")
         }
     }
 
+    /** 캡처를 엶 (이미 같은 조건이면 그대로). 못 열면 false */
+    private fun openCapture(c: ConvEngine): Boolean = try { openCaptureOrThrow(c); true } catch (e: Exception) {
+        android.util.Log.e("EqService", "캡처 열기 실패", e); false
+    }
+
     @Synchronized
-    private fun startConv(code: Int, data: Intent) {
-        android.util.Log.i("EqService", "컨볼루션 시작 요청")
+    private fun openCaptureOrThrow(c: ConvEngine) {
+        val ex = excludedUids(c.direct)
+        if (!c.isOpen(ex)) setDirectPass(false)
+        c.start(ex)
+        setDirectPass(c.direct)
+    }
+
+    /** 직접 캡처를 닫거나 다시 열기 전엔 false: 원래 소리가 스피커로 바로 나가는 순간에 프리앰프가 빠진 큰 소리가 새지 않게 (그때까지 음소거 또는 EQ) */
+    private fun setDirectPass(on: Boolean) { if (directPass != on) { directPass = on; reconcile() } }
+
+    /** 캡처에서 뺄 앱이 바뀌었을 수 있음 → 다시 엶. 못 열면 일반 EQ 로 */
+    @Synchronized
+    private fun refreshCapture() {
+        val c = conv ?: return
+        if (!openCapture(c)) convEnded("캡처를 다시 열지 못해서 일반 EQ 로 돌아감")
+    }
+
+    private var lastRecover = 0L
+
+    /** 캡처가 저절로 끊김: 한 번 다시 열어 보고, 안 되거나 금방 또 끊기면 일반 EQ 로 (원래 소리가 꺼진 채 남지 않게) */
+    @Synchronized
+    private fun convLost(c: ConvEngine, why: String) {
+        if (conv !== c) return
+        android.util.Log.w("EqService", "컨볼루션 끊김: $why")
+        val now = android.os.SystemClock.elapsedRealtime()
+        val retry = lastRecover == 0L || now - lastRecover > 10_000
+        lastRecover = now
+        setDirectPass(false)
+        c.stop()
+        if (retry && openCapture(c)) AppState.logSession("(컨볼루션)", 0, "열림", "끊겨서 다시 엶 ($why)")
+        else convEnded("끊겨서 일반 EQ 로 돌아감 ($why)")
+    }
+
+    private fun convEnded(msg: String) { stopConv(); AppState.logSession("(컨볼루션)", 0, "닫힘", msg) }
+
+    /** 재생 캡처 동의 → MediaProjection */
+    private fun openProjection(code: Int, data: Intent): android.media.projection.MediaProjection {
         // 안드로이드 14+: 캡처 동의를 받은 뒤 '미디어 프로젝션' 종류로 포그라운드를 다시 선언해야 캡처 가능
         val n = Notifier.build(this, true, AppState.active?.name ?: "프로필 없음", paused = AppState.autoPaused.value)
         if (Build.VERSION.SDK_INT >= 34) startForeground(Notifier.ID_ON, n,
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         else if (Build.VERSION.SDK_INT >= 29) startForeground(Notifier.ID_ON, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        val mpm = getSystemService(android.media.projection.MediaProjectionManager::class.java)
+        val proj = mpm.getMediaProjection(code, data) ?: throw IllegalStateException("캡처 권한을 받지 못했어요")
+        proj.registerCallback(object : android.media.projection.MediaProjection.Callback() {
+            override fun onStop() { scope.launch { if (projection === proj) convEnded("캡처가 끝나서 일반 EQ 로 돌아감") } }
+        }, android.os.Handler(mainLooper))
+        return proj
+    }
+
+    /** 컨볼루션 모드이고 직접 캡처 권한이 있으면 동의가 필요 없으니 저절로 시작 (켤 때 · 쉬다가 돌아올 때). 켜 뒀던 크로스피드도 */
+    @Synchronized
+    private fun resumeDirect() {
+        if (conv != null || AppState.attachMode.value != "conv" || AppState.autoPaused.value || !AppState.enabled.value) return
+        if (!PrivAudio.granted(this) || checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        startConv(0, null)
+        if (conv != null) AppState.resumeDsp()
+    }
+
+    @Synchronized
+    private fun startConv(code: Int, data: Intent?) {
+        android.util.Log.i("EqService", "컨볼루션 시작 요청" + if (data == null) " (직접 캡처)" else "")
         stopConv(restarting = true)        // 새로 여는 중 → 크로스피드는 그대로
         try {
-            val mpm = getSystemService(android.media.projection.MediaProjectionManager::class.java)
-            val proj = mpm.getMediaProjection(code, data) ?: throw IllegalStateException("캡처 권한을 받지 못했어요")
-            proj.registerCallback(object : android.media.projection.MediaProjection.Callback() {
-                override fun onStop() { scope.launch { if (projection !== proj) return@launch; stopConv(); AppState.logSession("(컨볼루션)", 0, "닫힘", "캡처가 끝나서 일반 EQ 로 돌아감") } }
-            }, android.os.Handler(mainLooper))
+            val proj = if (data == null) null else openProjection(code, data)
             projection = proj
             val c = ConvEngine(this, proj)
             // 이미 재생 중이던 소리도 캡처됨 → 캡처 소리가 들어오기 시작하면 원래 소리를 0.3초 동안 줄이고 음소거
             // (그동안 컨볼루션 쪽은 같은 시간 동안 커짐: 두 소리가 겹쳐 커지거나 끊기는 틈 없이)
-            c.onFirstSignal = { scope.launch { handOverPreConv() } }
+            if (!c.direct) c.onFirstSignal = { scope.launch { handOverPreConv() } }
+            c.onLost = { why -> scope.launch { convLost(c, why) } }
+            c.limiterOn = AppState.limiter.value
             AppState.active?.let {
                 c.setIr(convIr(it, AppState.compare.value, AppState.bypass.value))
+                applyTone(c, it, AppState.dspHeadroomDb(it), AppState.compare.value && AppState.bypass.value)
             }
             AppState.spatialBypass.value = false
             applySpatial(c, AppState.compare.value && AppState.bypass.value)
-            c.start(excludedUids())
+            openCaptureOrThrow(c)
             conv = c
-            synchronized(this) { preConvSessions.clear(); preConvSessions += live.keys }
+            synchronized(this) { preConvSessions.clear(); if (!c.direct) preConvSessions += live.keys }
+            AppState.directCapture.value = c.direct
             AppState.convRunning.value = true
             AppState.logSession("(컨볼루션)", 0, "열림", "시작")
         } catch (e: Exception) {
@@ -395,10 +493,13 @@ class EqService : Service() {
     @Synchronized
     private fun stopConv(restarting: Boolean = false) {
         val was = conv != null
+        setDirectPass(false)
         conv?.stop(); conv = null
+        AppState.directCapture.value = false
         projection?.let { runCatching { it.stop() } }; projection = null
         AppState.convRunning.value = false
-        if (!restarting) AppState.setSpatialOn(false)   // 캡처가 끊기면 크로스피드도 끔 (켜진 채 안 걸리는 상태가 없게)
+        AppState.forgetTempNoCapture()
+        if (!restarting) AppState.suspendDsp()      // 캡처가 끊기면 DSP 도 끔 (켜진 채 안 걸리는 상태가 없게)
         AppState.spatialBypass.value = false
         // 음소거해 둔 원래 소리를 바로 EQ 로 (효과는 그대로 두고 값만 바꿔서 큰 소리가 새지 않게)
         if (was) reconcile()
@@ -413,5 +514,6 @@ class EqService : Service() {
 
     companion object {
         const val ACTION_CONV_START = "com.ddalkkak.eq.CONV_START"
+        const val ACTION_CONV_STOP = "com.ddalkkak.eq.CONV_STOP"
     }
 }

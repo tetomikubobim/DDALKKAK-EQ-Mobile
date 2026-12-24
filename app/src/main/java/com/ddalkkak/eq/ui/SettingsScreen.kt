@@ -152,13 +152,25 @@ fun SettingsScreen(modifier: Modifier, onOpenLink: () -> Unit) {
             SettingSwitch("상태 표시줄 아이콘 숨기기", "알림을 '최소'로 낮춰 위쪽 아이콘만 숨겨요", hideIcon) { AppState.setHideIcon(it) }
         }
 
+        SectionLabel("모든 앱 컨볼루션")
+        DirectCard(resumeTick)
+
         SectionLabel("재생 앱별 EQ")
         Card {
             if (mode == "global") Hint("⚠ 전역 모드에선 앱별로 나눌 수 없어요.", C.Orange)
             if (seenApps.isEmpty()) Hint("EQ 를 켠 채로 재생하면 여기에 나와요.")
             val playingPkgs = live.values.toSet()
+            val direct by AppState.directCapture.collectAsState()      // 직접 캡처면 캡처를 막는 앱도 컨볼루션
             val eqPkgs = live.filterKeys { it in attached }.values.toSet()
-            seenApps.entries.sortedByDescending { it.value }.forEachIndexed { i, (pkg, _) ->
+            val sounding by AppState.playingApps.collectAsState()
+            val longApps by AppState.longApps.collectAsState()
+            val kinds = remember(seenApps.keys) { AppKinds(ctx, seenApps.keys) }
+            val (main, rest) = splitApps(seenApps, excluded, sounding + if (mode == "conv" && !direct) noCapture else emptySet(),
+                longApps, kinds.media, kinds.launchable)
+            var showRest by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+            val apps = if (showRest) main + rest else main
+            if (main.isEmpty() && rest.isNotEmpty()) Hint("음악 · 영상 앱을 재생하면 여기에 나와요.")
+            apps.forEachIndexed { i, pkg ->
                 if (i > 0) HorizontalDivider(color = C.Line)
                 Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -167,9 +179,9 @@ fun SettingsScreen(modifier: Modifier, onOpenLink: () -> Unit) {
                             if (pkg in eqPkgs) Badge("EQ 적용 중", C.Accent)
                             else if (pkg in playingPkgs) Badge("재생 중", C.Text2)
                             if (pkg in excluded) Badge("제외", C.Orange)
-                            if (mode == "conv" && pkg in noCapture) Badge("캡처 안 됨 → 일반 EQ", C.Text2)
+                            if (mode == "conv" && !direct && pkg in noCapture) Badge("캡처 안 됨 → 일반 EQ", C.Text2)
                         }
-                        if (mode == "conv" && pkg in noCapture) {
+                        if (mode == "conv" && !direct && pkg in noCapture) {
                             TextButton({ AppState.markNoCapture(pkg, false) }) { Text("컨볼루션 다시 시도", color = C.Accent, fontSize = 13.sp) }
                         }
                     }
@@ -177,6 +189,9 @@ fun SettingsScreen(modifier: Modifier, onOpenLink: () -> Unit) {
                     Switch(pkg !in excluded, { AppState.setAppExcluded(pkg, !it) },
                         colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
                 }
+            }
+            if (rest.isNotEmpty()) TextButton({ showRest = !showRest }) {
+                Text(if (showRest) "▴ 접기" else "▾ 잠깐 소리 낸 앱 ${rest.size}개", color = C.Accent, fontSize = 13.sp)
             }
         }
 
@@ -296,7 +311,7 @@ private fun BackupCard() {
         }
     }
     Card {
-        Hint("프로필(필터 · 좌우 · 그래프 · IR)과 설정을 파일 하나로 저장해요. 폰을 바꾸거나 앱을 다시 깔 때 써요.")
+        Hint("프로필(필터 · 좌우 · 그래프 · FIR)과 설정을 파일 하나로 저장해요. 폰을 바꾸거나 앱을 다시 깔 때 써요.")
         VSpace(6)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton({ saver.launch(Backup.fileName()) }) { Text("백업 저장", color = C.Accent) }
@@ -312,6 +327,7 @@ private fun BackupCard() {
             text = {
                 Column {
                     Text("프로필 ${c.profiles.size}개: " + c.profileNames.take(6).joinToString() + if (c.profiles.size > 6) " …" else "")
+                    if (c.missing > 0) Hint("⚠ 백업에 있는 프로필 ${c.missing}개는 읽지 못했어요.", C.Red)
                     VSpace(4)
                     Hint("같은 프로필은 백업 값으로 덮어쓰고, 백업에 없는 프로필은 그대로 둬요.")
                     if (c.settings != null) Row(verticalAlignment = Alignment.CenterVertically) {
@@ -447,7 +463,7 @@ fun DumpGuide(tick: Int = 0) {
         openSettings(ctx, android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
     }
     Step(3, false, "PC 에 USB 로 연결 → 폰에 뜨는 'USB 디버깅 허용'에서 허용 (화면 잠금을 풀어 둬요)")
-    Step(4, false, "PC 프로그램 → 내보내기 탭 → '📱 폰으로 주고받기' → '폰 권한 설정'")
+    Step(4, false, "PC 프로그램 → ⚙ 설정 → 폰 앱 → '폰 설정' → '재생 앱 찾기 권한만'")
     Hint("데이터 케이블이어야 해요 (충전 전용 케이블이면 PC 에서 폰이 안 보여요). 끝나면 USB 디버깅은 꺼도 돼요.")
     VSpace(8)
     Text("adb 를 직접 쓴다면", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
