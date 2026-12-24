@@ -111,7 +111,7 @@ object AppState {
     // ----- Vital DSP (앱 설정, 프로필과 따로) -----
     private val _vitalOn = MutableStateFlow(false)
     val vitalOn: StateFlow<Boolean> = _vitalOn.asStateFlow()
-    private val _vital = MutableStateFlow(com.ddalkkak.eq.dsp.VitalSettings())
+    private val _vital = MutableStateFlow(com.ddalkkak.eq.dsp.VitalSettings.START)
     val vital: StateFlow<com.ddalkkak.eq.dsp.VitalSettings> = _vital.asStateFlow()
     /** 잠깐 빼고 비교 (프리앰프는 그대로라 같은 크기로 들림) */
     val vitalBypass = MutableStateFlow(false)

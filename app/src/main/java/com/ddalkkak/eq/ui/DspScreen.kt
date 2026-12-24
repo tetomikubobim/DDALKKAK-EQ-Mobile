@@ -38,8 +38,12 @@ import kotlin.math.roundToInt
 @Composable
 fun DspScreen(modifier: Modifier) {
     val enabled by AppState.enabled.collectAsState()
-    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        LargeTitle("DSP")
+    // 노브를 돌리는 동안 곡선이 보이게 위에 고정. 화면이 낮으면(가로로 든 폰) 같이 스크롤
+    val pin = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp >= 560
+    Column(modifier.fillMaxSize()) {
+      if (pin) { LargeTitle("DSP"); DspGraph() }
+      Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        if (!pin) { LargeTitle("DSP"); DspGraph() }
         Hint("어떤 프로필을 쓰든 똑같이 걸려요", modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp))
         ConvNeededCard()
         DspStatus(enabled)
@@ -49,6 +53,7 @@ fun DspScreen(modifier: Modifier) {
         SectionLabel("공간 음장")
         SpatialCard()
         VSpace(24)
+      }
     }
 }
 

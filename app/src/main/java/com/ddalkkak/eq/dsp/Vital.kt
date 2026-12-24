@@ -35,6 +35,14 @@ data class VitalSettings(
     val lcOn: Boolean = true,
     val expanderOn: Boolean = true,
 ) {
+    /** 켜 둔 항목이 하나라도 있는지 */
+    val anyOn: Boolean get() = harmonicsOn || bassOn || midHiOn || lcOn || expanderOn
+
+    companion object {
+        /** 처음 쓸 때: 항목은 모두 꺼 두고 쓰는 사람이 골라 켬 (PC 도 켠 항목만 걸림) */
+        val START = VitalSettings(harmonicsOn = false, bassOn = false, midHiOn = false, lcOn = false, expanderOn = false)
+    }
+
     /** 범위 안으로 (이상한 값은 처음 값) */
     fun clean(): VitalSettings {
         val d = VitalSettings()

@@ -107,6 +107,16 @@ class VitalTest {
         for (i in 2 * b * 150 until y.size) assertEquals(x[i], y[i], 0f)
     }
 
+    @Test fun startsWithEverythingOff() {
+        val s = VitalSettings.START
+        assertTrue(!s.anyOn && s.copy(lcOn = true).anyOn)
+        assertEquals("값은 처음 값 그대로", VitalSettings(), s.copy(harmonicsOn = true, bassOn = true, midHiOn = true, lcOn = true, expanderOn = true))
+        val x = FloatArray(2048) { k -> (0.5 * sin(w * 80 * (k / 2))).toFloat() }
+        val y = x.copyOf(); VitalProcessor(s, -6.0).process(y, 1024)
+        for (i in x.indices) assertEquals("다 꺼져 있으면 원음", x[i], y[i], 1e-7f)
+        assertEquals(0.0, Vital.headroomDb(s, listOf(DoubleArray(Eq.PREAMP_GRID.size)), -6.0), 1e-9)
+    }
+
     @Test fun jsonKeepsAll() {
         val s = VitalSettings(1.0, -2.0, 3.0, 4000.0, 5000.0, 6.0, 7.0, 8.0, false, true, false, true, false)
         assertEquals(s, vitalFromJson(JSONObject(s.toJson().toString())))

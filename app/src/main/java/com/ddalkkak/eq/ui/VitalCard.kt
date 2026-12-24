@@ -38,6 +38,7 @@ import kotlin.math.roundToInt
 /** 켰는데 달라지는 게 없거나 서로 반대로 작용할 때 알림 글 (PC dsp_page._vital_text 와 같은 조건) */
 fun vitalWarning(v: VitalSettings, crossfeedOn: Boolean): String {
     val p = v.live()
+    if (!v.anyOn) return "아래에서 쓸 항목을 켜 주세요. 켠 것만 걸려요."
     val out = ArrayList<String>()
     if (p.drive > 0 && !(p.process > 0 && p.midHiOn) && p.expander == 0.0 && p.lcGain == 0.0)
         out += "Drive 는 Process(Mid-Hi Tune 켬) · Intensity · Stereo Expander 가운데 하나를 올려야 들려요."

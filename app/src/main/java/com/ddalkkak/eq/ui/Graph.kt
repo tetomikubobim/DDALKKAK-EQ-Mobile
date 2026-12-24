@@ -62,11 +62,11 @@ fun profileCurves(p: Profile): List<Curve> {
 }
 
 @Composable
-fun FrGraph(curves: List<Curve>, modifier: Modifier = Modifier) {
+fun FrGraph(curves: List<Curve>, modifier: Modifier = Modifier, span: Double = 45.0) {
     val all = curves.flatMap { c -> c.db.filterIndexed { i, _ -> c.freq[i] in 20.0..20000.0 }.toList() }
     val hi0 = ceil(((all.maxOrNull() ?: 10.0) + 2) / 5) * 5
-    // 아주 깊게 깎는 곳(FIR 차단 대역 등)은 아래를 잘라 보여 줌 (위아래 최대 45 dB)
-    val lo = maxOf(floor(((all.minOrNull() ?: -10.0) - 2) / 5) * 5, hi0 - 45)
+    // 아주 깊게 깎는 곳(FIR 차단 대역 등)은 아래를 잘라 보여 줌 (위아래 최대 span dB)
+    val lo = maxOf(floor(((all.minOrNull() ?: -10.0) - 2) / 5) * 5, hi0 - span)
     val hi = ceil(((all.maxOrNull() ?: 10.0) + 2) / 5) * 5
     val grid = C.Line
     val label = C.Text2.toArgb()

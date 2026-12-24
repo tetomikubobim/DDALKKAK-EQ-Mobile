@@ -44,7 +44,7 @@ class Store(private val ctx: Context) {
         get() = prefs.getBoolean("vitalOn", false)
         set(v) = prefs.edit().putBoolean("vitalOn", v).apply()
     var vital: com.ddalkkak.eq.dsp.VitalSettings
-        get() = runCatching { vitalFromJson(JSONObject(prefs.getString("vital", null)!!)) }.getOrDefault(com.ddalkkak.eq.dsp.VitalSettings())
+        get() = runCatching { vitalFromJson(JSONObject(prefs.getString("vital", null)!!)) }.getOrDefault(com.ddalkkak.eq.dsp.VitalSettings.START)
         set(v) = prefs.edit().putString("vital", v.toJson().toString()).apply()
 
     var deesserOn: Boolean

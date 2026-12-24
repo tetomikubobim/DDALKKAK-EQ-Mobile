@@ -174,4 +174,5 @@ v1.3.0 위에서 작업. 버전은 1.4.0(10400)으로 올림 (사용자 결정, 
 - [x] ③ 디에서: `dsp/DeEsser.kt`(PC `engine/core/DeEsser.h` 와 같음), `ui/DeEsserCard.kt`, 부드럽게 바꾸기는 Vital 과 같이 `dsp/FadeStage.kt`. 늘 소리 전체에, 처음엔 꺼짐. PC 의 '보컬에만'도 없앰
 - [x] 실제 재생 소리로 계산 확인 (12-24, S23, 유튜브 앱 소리, 설정 7가지 × 약 7초): 캡처한 입력을 PC 엔진에 같은 값으로 넣은 결과와 차이 -140 dB 아래, Vital 을 세게(배음 · 저음 컴프레서) 켰을 때만 -95 dB (프리앰프를 0.1 dB 로 반올림해서). 재생 끊김 0
 - [x] 폰 리모컨 (사용자 결정: 재생 · 이전/다음 · 위치 · 셔플 · 반복 · 곡 정보 · PC 볼륨 · 모드만, 탭 오른쪽 위 스위치로 끔. EQ 켜기 · 원음 비교 · 노래방 · 가사는 뺌): `link/PcRemote.kt` · `ui/RemoteScreen.kt`, PC 는 `app/core/remote.py` · `app/ui/phone_remote.py`, 형식은 PC `docs/mobile/protocol.md` 2.4
+- [x] DSP 탭 곡선 (12-24): `dsp/DspCurve.kt`(실제 처리 코드에 임펄스를 통과시켜 잼, PC DSP 탭과 같은 뜻) · `ui/DspGraph.kt`. 소리에 따라 달라지는 것(Bass Comp · Drive · 디에서)은 안 보임
 - 안 넣음: 스템EQ, BRIR 파일 가져오기. 곡 음량 맞춤은 비추천으로 둠. 라우드니스 보정도 안 넣기로 함 (사용자 결정, 12-24)
