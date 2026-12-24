@@ -23,7 +23,7 @@ object Backup {
     const val FORMAT = "ddalkkak-eq-backup"
     private const val MAX_ENTRY = 8L * 1024 * 1024
     /** 기기마다 달라서 복원하지 않는 설정 (켜짐 상태 · 배터리 안내 여부 · 업데이트 확인 시각) */
-    private val SKIP = setOf("enabled", "askedBattery", "updateCheckedAt")
+    private val SKIP = setOf("enabled", "askedBattery", "updateCheckedAt", "updateFound")
 
     fun fileName(): String = "DDALKKAK_EQ_backup_" + java.text.SimpleDateFormat("yyyyMMdd_HHmm", java.util.Locale.US)
         .format(java.util.Date()) + ".zip"

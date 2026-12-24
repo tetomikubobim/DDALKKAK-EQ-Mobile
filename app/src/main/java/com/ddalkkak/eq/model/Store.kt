@@ -153,6 +153,11 @@ class Store(private val ctx: Context) {
         get() = prefs.getLong("updateCheckedAt", 0L)
         set(v) = prefs.edit().putLong("updateCheckedAt", v).apply()
 
+    /** 찾아 둔 새 버전 (홈에 알림) */
+    var updateFound: String?
+        get() = prefs.getString("updateFound", null)
+        set(v) = prefs.edit().putString("updateFound", v).apply()
+
     var pairing: Pairing?
         get() = prefs.getString("pairing", null)?.let { runCatching { Pairing.fromJson(JSONObject(it)) }.getOrNull() }
         set(v) = prefs.edit().putString("pairing", v?.toJson()?.toString()).apply()

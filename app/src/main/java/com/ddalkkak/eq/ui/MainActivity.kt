@@ -64,7 +64,6 @@ class MainActivity : ComponentActivity() {
             }
             DdTheme(dark) { App() }
         }
-        autoUpdate()
     }
 
     /** 리모컨 화면이 PC 와 이어져 있으면 볼륨 버튼은 PC 볼륨 */
@@ -82,17 +81,10 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         com.ddalkkak.eq.engine.DirectStart.shown()
         AppState.ensureService()
+        com.ddalkkak.eq.engine.Updater.daily(applicationContext)
     }
 
     override fun onStop() { com.ddalkkak.eq.engine.DirectStart.hidden(); super.onStop() }
-
-    /** 자동 업데이트: 켜 뒀으면 앱을 열 때 (24시간에 한 번) GitHub 에서 확인 → 받기 → 설치 */
-    private fun autoUpdate() {
-        if (!AppState.autoUpdate.value) return
-        if (System.currentTimeMillis() - AppState.store.updateCheckedAt < 24 * 3600_000L) return
-        val app = applicationContext
-        Thread({ com.ddalkkak.eq.engine.Updater.run(app, install = true, silent = true) }, "update").start()
-    }
 }
 
 @Composable

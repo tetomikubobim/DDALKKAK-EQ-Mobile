@@ -31,6 +31,37 @@ object Updater {
     /** 화면 표시용 상태 */
     val status = MutableStateFlow("")
     val busy = MutableStateFlow(false)
+    /** 찾은 새 버전 (홈 카드). 저장해 둬서 앱을 다시 열어도 보임, '나중에'를 누르면 다음 확인 때까지 숨김 */
+    val found = MutableStateFlow<String?>(null)
+    private val checking = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun setFound(version: String?) { found.value = version; AppState.store.updateFound = version }
+
+    /** 저장해 둔 새 버전: 그새 업데이트했으면 없음 */
+    fun stillNew(saved: String?, local: String): String? = saved?.takeIf { it.isNotBlank() && isNewer(it, local) }
+
+    /** 앱을 열 때 (24시간에 한 번): 자동 업데이트면 받아서 설치, 아니면 새 버전이 있는지만 봐서 홈에 알림. 못 보면 조용히 다음에 */
+    fun daily(ctx: Context) {
+        val cur = com.ddalkkak.eq.BuildConfig.VERSION_NAME
+        if (found.value == null) found.value = stillNew(AppState.store.updateFound, cur)
+        if (System.currentTimeMillis() - AppState.store.updateCheckedAt < 24 * 3600_000L) return
+        if (busy.value || !checking.compareAndSet(false, true)) return
+        val auto = AppState.autoUpdate.value
+        Thread({
+            try {
+                if (auto) run(ctx, install = true, silent = true)
+                else {
+                    val r = latest()
+                    AppState.store.updateCheckedAt = System.currentTimeMillis()
+                    setFound(stillNew(r?.version, cur))
+                }
+            } catch (e: Exception) {
+                Log.i("Updater", "새 버전 확인 못 함: ${e.message}")
+            } finally {
+                checking.set(false)
+            }
+        }, "update").start()
+    }
 
     /** 최신 릴리스 (없으면 null). 네트워크 오류는 예외 */
     fun latest(): Release? {
@@ -131,6 +162,7 @@ object Updater {
             val r = latest()
             AppState.store.updateCheckedAt = System.currentTimeMillis()
             val cur = com.ddalkkak.eq.BuildConfig.VERSION_NAME
+            setFound(stillNew(r?.version, cur))
             if (r == null) { status.value = "올라온 릴리스가 아직 없어요 (지금 $cur)"; return null }
             if (!isNewer(r.version, cur)) { status.value = "최신 버전이에요 ($cur)"; return null }
             if (!install) { status.value = "새 버전 ${r.version} 이 있어요 (지금 $cur)"; return r }

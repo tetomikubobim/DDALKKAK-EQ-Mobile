@@ -68,6 +68,7 @@ fun HomeScreen(modifier: Modifier, onOpenProfile: (String) -> Unit, onOpenProfil
             modifier = Modifier.fillMaxWidth().height(280.dp),
         )
 
+        UpdateBanner()
         if (!guideDone) GuideCard(profiles.isNotEmpty(), enabled, sessions, onTurnOn = { setEnabled(true) },
             onSquig = onSquig, onOpenLink = onOpenLink, onOpenProfiles = onOpenProfiles)
 
@@ -109,6 +110,30 @@ fun HomeScreen(modifier: Modifier, onOpenProfile: (String) -> Unit, onOpenProfil
         SectionLabel("적용 방식")
         ApplyModeCard(enabled, mode, sessions)
         VSpace(24)
+    }
+}
+
+/** 새 버전이 있으면: 알림 + 바로 업데이트 */
+@Composable
+private fun UpdateBanner() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val found by com.ddalkkak.eq.engine.Updater.found.collectAsState()
+    val status by com.ddalkkak.eq.engine.Updater.status.collectAsState()
+    val busy by com.ddalkkak.eq.engine.Updater.busy.collectAsState()
+    var pressed by remember { mutableStateOf(false) }
+    val version = found ?: return
+    Card {
+        Text("새 버전 $version 이 있어요", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Hint(if (pressed && status.isNotEmpty()) status else "지금 ${com.ddalkkak.eq.BuildConfig.VERSION_NAME}. 프로필과 설정은 그대로예요.",
+            if (pressed && status.startsWith("⚠")) C.Red else C.Text2)
+        Row {
+            TextButton({
+                pressed = true
+                val app = ctx.applicationContext
+                Thread({ com.ddalkkak.eq.engine.Updater.run(app, install = true, silent = false) }, "update").start()
+            }, enabled = !busy) { Text("업데이트", color = if (busy) C.Gray else C.Accent) }
+            TextButton({ com.ddalkkak.eq.engine.Updater.setFound(null) }, enabled = !busy) { Text("나중에", color = C.Text2) }
+        }
     }
 }
 
