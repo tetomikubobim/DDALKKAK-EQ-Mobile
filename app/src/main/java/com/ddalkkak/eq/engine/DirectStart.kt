@@ -18,7 +18,8 @@ import kotlin.concurrent.thread
 /**
  * 직접 캡처(PrivAudio) 권한을 재부팅 · 업데이트 뒤에 앱이 스스로 다시 켬 (선택 기능, PC 에서 한 번 설정).
  * 허용한 와이파이에서 무선 디버깅을 몇 초 켜고 → 이 폰 자신에 접속해(SelfAdb) PrivInstr 를 실행 → 무선 디버깅을 도로 끔.
- * PrivInstr 가 실행되면 앱이 한 번 다시 시작돼 EQ 가 잠깐 빠지므로, 저절로 켜는 것은 소리가 멈춰 있을 때만 함.
+ * 소리 길이 바뀌며 재생이 잠깐 끊기므로, 저절로 켜는 것은 소리가 멈춰 있을 때만 함.
+ * 앱은 다시 시작되지 않음 (--no-restart). 그게 안 되는 폰이면 예전처럼 한 번 다시 시작됨 (PrivAudio.reachable).
  */
 object DirectStart {
     /** NONE 설정 안 함 · ON 권한 있음 · WIFI 허용한 와이파이를 기다림 · MUSIC 재생이 멈추길 기다림 · BUSY 켜는 중 · FAILED 못 켬 */
@@ -94,7 +95,7 @@ object DirectStart {
             if (System.currentTimeMillis() - prefs(c).getLong("triedAt", 0) < 60_000L * tries(c)) return
         }
         // 사용자가 화면을 쓰는 중이면 끊지 않음 (막 열었을 때만)
-        if (visible && SystemClock.elapsedRealtime() - visibleAt > 8000) return
+        if (!PrivAudio.reachable && visible && SystemClock.elapsedRealtime() - visibleAt > 8000) return
         if (playing(c)) { state.value = State.MUSIC; quiet = 0; return }
         if (++quiet < 2) return
         val now = SystemClock.elapsedRealtime()
@@ -121,6 +122,7 @@ object DirectStart {
     /** PrivInstr 의 결과 (앱이 다시 시작된 뒤) */
     fun finished(c: Context, ok: Boolean, msg: String) {
         if (ok) clearTries(c) else error.value = msg
+        if (state.value == State.BUSY) return          // 다시 시작하지 않고 받는 중 → 기다리던 run 이 마무리
         closeWifiDebug(c)
         refresh(c)
     }
@@ -133,7 +135,7 @@ object DirectStart {
         thread(name = "direct-start") { run(app, waitSec = 90) }
     }
 
-    /** 성공하면 앱이 다시 시작되면서 이 프로세스가 끝남 → 돌아오면 대개 실패 */
+    /** 권한이 생길 때까지 기다림. 옛 방식(다시 시작)이면 성공할 때 이 프로세스가 끝나서 돌아오지 않음 */
     @Synchronized
     private fun run(c: Context, waitSec: Int): Boolean {
         if (PrivAudio.granted(c)) { refresh(c); return true }
@@ -150,16 +152,19 @@ object DirectStart {
             val port = checkNotNull(SelfAdb.openWirelessPort(c, waitSec)) { "무선 디버깅에 접속하지 못했어요 (이 와이파이를 허용했는지 확인해 주세요)" }
             found = true
             bssid()?.let { b -> prefs(c).edit().putStringSet("bssids", prefs(c).getStringSet("bssids", emptySet())!! + b).commit() }
-            val open = if (visible) "-e open 1 " else ""
-            Log.i(TAG, "접속해서 권한 켜기")
-            // 앱이 다시 시작되면 이 접속도 끊기므로 명령은 따로 떼어 놓음. 권한은 명령이 끝나도 남으니 30초 뒤 정리 (자동화 도구 자리를 계속 차지하지 않게)
-            SelfAdb.shell(c, port, "setsid nohup sh -c 'am instrument -w --no-hidden-api-checks $open${c.packageName}/${PrivInstr::class.java.name} & P=\$!; sleep 30; kill \$P' >/dev/null 2>&1 & sleep 6")
+            val keep = PrivAudio.reachable
+            val open = if (keep) "--no-restart " else if (visible) "-e open 1 " else ""
+            Log.i(TAG, "접속해서 권한 켜기" + if (keep) "" else " (앱 다시 시작)")
+            // 앱이 다시 시작될 수도 있고 (옛 방식) 무선 디버깅을 끄면 이 접속도 끊기므로 명령은 따로 떼어 놓음. 권한은 명령이 끝나도 남으니 30초 뒤 정리 (자동화 도구 자리를 계속 차지하지 않게)
+            SelfAdb.shell(c, port, "setsid nohup sh -c 'am instrument -w --no-hidden-api-checks $open${c.packageName}/${PrivInstr::class.java.name} & P=\$!; sleep 30; kill \$P' >/dev/null 2>&1 & sleep ${if (keep) 1 else 6}")
+            for (i in 0 until 100) { if (PrivAudio.granted(c)) break; Thread.sleep(100) }
             "권한을 받지 못했어요"
         } catch (e: Exception) {
             Log.w(TAG, "켜기 실패", e)
             if (found) "디버깅 허용이 풀렸어요. 폰을 PC 에 꽂고 PC 딸깍EQ 의 '폰 설정'을 한 번 더 눌러 주세요" else e.message ?: e.javaClass.simpleName
         }
         closeWifiDebug(c)
+        if (PrivAudio.granted(c)) { clearTries(c); state.value = State.ON; return true }
         state.value = State.FAILED; error.value = msg
         if (setup.value.isNotEmpty()) setup.value = "fail:wifi"
         return false

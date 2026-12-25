@@ -64,7 +64,7 @@ fun DirectCard(tick: Int) {
             if (state != State.ON && state != State.BUSY) TextButton({ DirectStart.startNow(ctx) }) { Text("다시 켜기", color = C.Accent) }
             if (state != State.BUSY) TextButton({ askOff = true }) { Text("끄기", color = C.Text2) }
         }
-        if (setUp && state == State.MUSIC) Hint("재생 중에 '다시 켜기'를 누르면 앱이 다시 시작되는 1~2초 동안 EQ 가 빠져서 소리가 커질 수 있어요.", C.Orange)
+        if (setUp && state == State.MUSIC && !com.ddalkkak.eq.engine.PrivAudio.reachable) Hint("재생 중에 '다시 켜기'를 누르면 앱이 다시 시작되는 1~2초 동안 EQ 가 빠져서 소리가 커질 수 있어요.", C.Orange)
     }
     if (askOff) AlertDialog(
         onDismissRequest = { askOff = false },

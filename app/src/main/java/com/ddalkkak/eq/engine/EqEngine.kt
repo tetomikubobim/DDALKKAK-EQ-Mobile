@@ -68,13 +68,14 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
             val curL = DoubleArray(f.size) { eq[it] + (l?.get(it) ?: 0.0) + (fL?.get(it) ?: 0.0) }
             val curR = DoubleArray(f.size) { eq[it] + (r?.get(it) ?: 0.0) + (fR?.get(it) ?: 0.0) }
             val fit = DpModel.fitBands(layout, listOf(curL, curR))
-            val pre = (if (firOnly) p.firGainDb else p.preamp + (if (useFir) p.firGainDb else 0.0)) + off.first
-            return EngineParams(
-                true, fit.gains[0], fit.gains[1],
-                (pre + (ch?.first?.preamp ?: 0.0)).toFloat(),
-                (pre + (ch?.second?.preamp ?: 0.0)).toFloat(),
-                limiter, layout, fit.cutoffs,
-            )
+            val (gL, gR) = gains(p, fir, ch)
+            return EngineParams(true, fit.gains[0], fit.gains[1], gL + off.first.toFloat(), gR + off.first.toFloat(), limiter, layout, fit.cutoffs)
+        }
+
+        /** 입력 게인 (왼, 오): 프리앰프 + 좌우 */
+        fun gains(p: Profile, fir: com.ddalkkak.eq.dsp.FirData?, ch: Pair<com.ddalkkak.eq.dsp.ChannelEq, com.ddalkkak.eq.dsp.ChannelEq>? = p.channels()): Pair<Float, Float> {
+            val pre = p.appliedPreamp(fir)
+            return (pre + (ch?.first?.preamp ?: 0.0)).toFloat() to (pre + (ch?.second?.preamp ?: 0.0)).toFloat()
         }
     }
 
@@ -82,14 +83,35 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
     private var params: EngineParams = EngineParams.OFF
     val sessions: Set<Int> get() = effects.keys
 
-    private fun config(): DynamicsProcessing.Config =
-        DynamicsProcessing.Config.Builder(
+    /** 만들 때 값까지 같이 넣음: 만들고 나서 다시 넣으면 두 배로 걸려서 (수십 ms) 새 재생의 앞부분에 EQ 가 늦게 걸림 */
+    private fun config(p: EngineParams): DynamicsProcessing.Config {
+        val b = DynamicsProcessing.Config.Builder(
             DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2,
             true, layout.size, false, 0, false, 0, true,
-        ).setPreferredFrameDuration(frameMs).build()
+        ).setPreferredFrameDuration(frameMs)
+        for (ch in 0 until 2) b.setInputGainByChannelIndex(ch, if (ch == 0) p.gainL else p.gainR)
+            .setPreEqByChannelIndex(ch, bandsOf(p, ch)).setLimiterByChannelIndex(ch, limiterOf(p))
+        return b.build()
+    }
+
+    private fun bandsOf(p: EngineParams, ch: Int): DynamicsProcessing.Eq {
+        val lay = layout
+        val fit = p.layout?.frameMs == lay.frameMs && p.bandsL.size == lay.size && p.cutoffs.size == lay.size
+        val cut = if (fit) p.cutoffs else lay.cutoffs
+        val bands = if (ch == 0) p.bandsL else p.bandsR
+        val eq = DynamicsProcessing.Eq(true, true, lay.size)
+        for (i in 0 until lay.size) eq.setBand(i, DynamicsProcessing.EqBand(true, cut[i], if (fit) bands[i] else 0f))
+        return eq
+    }
+
+    /** 클리핑 방지: -0.5 dBFS 넘는 순간만 빠르게 누름 (평소엔 소리에 영향 없음) */
+    private fun limiterOf(p: EngineParams) = DynamicsProcessing.Limiter(true, p.limiter, 0, 1f, 60f, 10f, -0.5f, 0f)
 
     /** 마지막 attach 실패 이유 (진단 표시용) */
     var lastError: String = ""
+        private set
+    /** 마지막 실패가 폰의 거부였는지 (다른 EQ 앱 때문이 아니라) */
+    var refused = false
         private set
 
     /**
@@ -101,7 +123,9 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
     fun attach(session: Int, mute: Boolean = false, pass: Boolean = false): Boolean {
         if (session in effects) { setRole(session, mute, pass); return true }
         return try {
-            val dp = DynamicsProcessing(Int.MAX_VALUE, session, config())
+            refused = false
+            val p = if (mute) muteParams() else if (pass) EngineParams.OFF else params
+            val dp = DynamicsProcessing(Int.MAX_VALUE, session, config(p))
             if (!dp.hasControl()) {
                 runCatching { dp.release() }
                 lastError = "다른 EQ 앱이 이 소리를 잡고 있어요"
@@ -111,7 +135,8 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
             effects[session] = dp
             if (mute) muted += session else muted -= session
             if (pass) passed += session else passed -= session
-            apply(session, dp, paramsFor(session))
+            dp.enabled = p.enabled
+            applied[session] = p
             Log.i(tag, "attach $session")
             true
         } catch (e: UnsupportedOperationException) {
@@ -119,7 +144,8 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
             Log.w(tag, "attach $session 실패: $e")
             false
         } catch (e: Exception) {
-            lastError = e.message ?: e.toString()
+            refused = true
+            lastError = "폰이 거부함 — 지연을 줄여 재생하는 앱이면 일반 EQ 를 걸 수 없어요"
             Log.w(tag, "attach $session 실패: $e")
             false
         }
@@ -131,13 +157,56 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
         effects.remove(session)?.let { runCatching { it.enabled = false; it.release() } }
     }
 
+    /** 새 값으로. 값이 안 들어가서 떼어 낸 세션을 돌려줌 (다시 붙일 것) */
     @Synchronized
-    fun update(p: EngineParams) {
-        if (p == params) return
-        params = p
+    fun update(p: EngineParams): List<Int> {
+        if (p == params && !guarded) return emptyList()
+        params = p; guarded = false
         val dead = ArrayList<Int>()
         for ((s, dp) in effects) if (s !in muted && s !in passed && !apply(s, dp, p)) dead += s
         dead.forEach { detach(it) }
+        Log.i(tag, "EQ 값 바꿈 (${if (p.enabled) "%.1f dB".format(p.gainL) else "꺼짐"}, 세션 ${effects.size}개)")
+        return dead
+    }
+
+    @Volatile var guarded = false
+        private set
+
+    /**
+     * 출력 기기가 막 바뀌어 프로필이 바뀔 때: 새 곡선을 계산하는 동안(0.1~0.2초) 프리앰프부터 내려 둠.
+     * 안 그러면 이어폰을 꽂은 직후 EQ 없는(프리앰프가 빠진) 큰 소리가 그대로 나감. 곧 update 가 제대로 된 값으로 바꿈
+     */
+    @Synchronized
+    fun guard(gainL: Float, gainR: Float) {
+        val flat = FloatArray(layout.size)
+        params = EngineParams(true, flat, flat, gainL, gainR, true, layout); guarded = true
+        for ((s, dp) in effects) {
+            if (s in muted || s in passed) continue
+            val was = applied[s]?.takeIf { it.enabled }
+            val l = minOf(gainL, was?.gainL ?: gainL); val r = minOf(gainR, was?.gainR ?: gainR)
+            runCatching {
+                dp.setInputGainbyChannel(0, l); dp.setInputGainbyChannel(1, r)
+                if (was == null) dp.enabled = true
+                applied[s] = EngineParams(true, was?.bandsL ?: flat, was?.bandsR ?: flat, l, r, was?.limiter ?: true, layout, was?.cutoffs ?: layout.cutoffs)
+            }
+        }
+        Log.i(tag, "출력 바뀜 → 프리앰프 먼저 %.1f dB".format(gainL))
+    }
+
+    private var suspect: Set<Int> = emptySet()
+
+    /** 효과가 저절로 풀렸는지 (소리 서버가 다시 시작됨 · 다른 앱이 가져감 · 값이 지워짐). 두 번 이어서 어긋나면 떼어 내고 돌려줌 (다시 붙일 것) */
+    @Synchronized
+    fun dropBroken(): List<Int> {
+        val bad = effects.filter { (s, dp) ->
+            val p = applied[s] ?: return@filter false
+            !runCatching { dp.hasControl() && dp.enabled == p.enabled &&
+                (!p.enabled || kotlin.math.abs(dp.getInputGainByChannelIndex(0) - p.gainL) < 0.2f) }.getOrDefault(false)
+        }.keys.toSet()
+        val out = bad.filter { it in suspect }
+        suspect = bad - out.toSet()
+        out.forEach { detach(it); Log.w(tag, "효과가 풀려서 다시 붙임: $it") }
+        return out
     }
 
     /**
@@ -195,22 +264,15 @@ class EqEngine(private val tag: String = "EqEngine", frameMs: Float = 20f) {
     private fun muteParams() = EngineParams(true, FloatArray(layout.size), FloatArray(layout.size), -200f, -200f, false, layout)
 
     private fun apply(session: Int, dp: DynamicsProcessing, p: EngineParams): Boolean = try {
-        val lay = layout
-        val fit = p.layout?.frameMs == lay.frameMs && p.bandsL.size == lay.size && p.cutoffs.size == lay.size
-        val cut = if (fit) p.cutoffs else lay.cutoffs
         val prev = applied[session]?.takeIf { it.enabled && dp.enabled }
         for (ch in 0 until 2) {
-            val bands = if (ch == 0) p.bandsL else p.bandsR
             val gain = if (ch == 0) p.gainL else p.gainR
             // 바꾸는 동안 잠깐이라도 커지지 않게: 게인을 (이전·새 값 중) 작은 쪽으로 먼저 → 대역 → 새 게인
             if (prev != null) dp.setInputGainbyChannel(ch, minOf(gain, if (ch == 0) prev.gainL else prev.gainR))
             else dp.setInputGainbyChannel(ch, gain)
-            val eq = DynamicsProcessing.Eq(true, true, lay.size)
-            for (i in 0 until lay.size) eq.setBand(i, DynamicsProcessing.EqBand(true, cut[i], if (fit) bands[i] else 0f))
-            dp.setPreEqByChannelIndex(ch, eq)
+            dp.setPreEqByChannelIndex(ch, bandsOf(p, ch))
             dp.setInputGainbyChannel(ch, gain)
-            // 클리핑 방지: -0.5 dBFS 넘는 순간만 빠르게 누름 (평소엔 소리에 영향 없음)
-            dp.setLimiterByChannelIndex(ch, DynamicsProcessing.Limiter(true, p.limiter, 0, 1f, 60f, 10f, -0.5f, 0f))
+            dp.setLimiterByChannelIndex(ch, limiterOf(p))
         }
         dp.enabled = p.enabled
         applied[session] = p

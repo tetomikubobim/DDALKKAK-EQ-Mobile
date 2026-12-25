@@ -64,6 +64,8 @@ object AppState {
     fun markLong(pkgs: Set<String>) { if (!_longApps.value.containsAll(pkgs)) { _longApps.value += pkgs; store.longApps = _longApps.value } }
     /** 서비스가 보는 지금 재생 세션 → 패키지, 그중 EQ 를 붙인 세션 */
     val liveSessions = MutableStateFlow<Map<Int, String>>(emptyMap())
+    /** 폰이 효과를 거부한 앱 (지연을 줄여 재생하는 소리에는 일반 EQ 를 못 검) */
+    val refusedApps = MutableStateFlow<Set<String>>(emptySet())
     /** 지금 소리를 내고 있는(재생 중) 미디어 앱 패키지 */
     val playingApps = MutableStateFlow<Set<String>>(emptySet())
     val attachedSessions = MutableStateFlow<Set<Int>>(emptySet())
@@ -121,6 +123,10 @@ object AppState {
     // ----- 디에서 (앱 설정). 줄이기만 해서 프리앰프는 안 바뀜 -----
     private val _deesserOn = MutableStateFlow(false)
     val deesserOn: StateFlow<Boolean> = _deesserOn.asStateFlow()
+    /** 컨볼루션이 돌고 있고 켠 DSP 가 하나라도 있음 (쉬는 중이라도 소리에 DSP 는 걸림) */
+    val dspActive: kotlinx.coroutines.flow.Flow<Boolean> =
+        kotlinx.coroutines.flow.combine(convRunning, _spatialOn, _vitalOn, _deesserOn) { c, s, v, d -> c && (s || v || d) }
+    val dspActiveNow: Boolean get() = convRunning.value && (_spatialOn.value || _vitalOn.value || _deesserOn.value)
     private val _deesser = MutableStateFlow(com.ddalkkak.eq.dsp.DeEsserSettings())
     val deesser: StateFlow<com.ddalkkak.eq.dsp.DeEsserSettings> = _deesser.asStateFlow()
     fun setDeesserOn(on: Boolean) { _deesserOn.value = on; store.deesserOn = on }
@@ -258,11 +264,11 @@ object AppState {
         autoPaused.value = pausedFor(id)
     }
 
-    /** 출력 기기별 자동 전환이 켜져 있고, 이 프로필이 다른 기기(들)에만 연결돼 있으면 쉼 */
     /** 지금 프로필이 연결된 기기 이름 ("Gemini II" 등, 쉬는 중 안내에) */
     fun linkedDevices(): String = _deviceMap.value.filterValues { it == _activeId.value }.keys
         .map { k -> k.substringAfter(':').ifBlank { deviceLabel(k) } }.distinct().sorted().joinToString(" · ")
 
+    /** 출력 기기별 자동 전환이 켜져 있고, 이 프로필이 다른 기기(들)에만 연결돼 있으면 쉼 */
     private fun pausedFor(id: String?): Boolean {
         if (!_autoSwitch.value || id == null) return false
         val keys = _deviceMap.value.filterValues { it == id }.keys
@@ -399,6 +405,9 @@ object AppState {
         if (_autoSwitch.value) applyAutoSwitch(od)
     }
 
+    /** 출력 기기가 바뀌어 프로필을 바꾸거나 다시 켜기 직전 (서비스가 프리앰프부터 내림) */
+    @Volatile var beforeSwitch: ((Profile) -> Unit)? = null
+
     /**
      * 출력 기기별 자동 전환: 연결된 프로필이 있으면 그걸로 (쉬던 중이면 다시 켬).
      * 없고 지금 프로필이 다른 기기에 연결된 거면 EQ 를 쉼 (예: 블루투스 이어폰 프로필을 폰 스피커에 걸지 않게).
@@ -407,7 +416,11 @@ object AppState {
     private fun applyAutoSwitch(od: OutputDevice) {
         val map = _deviceMap.value
         val id = map[od.key]?.takeIf { pid -> _profiles.value.any { it.id == pid } }
-        if (id != null) { pick(id); autoPaused.value = false; return }
+        if (id != null) {
+            // 바뀌기 전에 먼저 알림 → 새 EQ 를 계산하는 동안 큰 소리가 새지 않게
+            if (id != _activeId.value || autoPaused.value) _profiles.value.firstOrNull { it.id == id }?.let { p -> beforeSwitch?.invoke(p) }
+            pick(id); autoPaused.value = false; return
+        }
         autoPaused.value = pausedFor(_activeId.value)
     }
 

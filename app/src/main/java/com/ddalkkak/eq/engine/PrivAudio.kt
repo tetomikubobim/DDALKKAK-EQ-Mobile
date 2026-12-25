@@ -33,6 +33,19 @@ object PrivAudio {
 
     fun granted(ctx: Context) = !released && ctx.checkSelfPermission(ROUTING) == PackageManager.PERMISSION_GRANTED
 
+    /** 이 앱이 소리 길 기능에 닿는지 (안드로이드가 숨은 기능으로 막아 두면 false → 앱을 다시 시작하는 옛 방식으로 권한을 받아야 함) */
+    val reachable: Boolean by lazy {
+        runCatching {
+            val int = Int::class.java; val any = Any::class.java
+            val ruleB = Class.forName(PKG + "AudioMixingRule\$Builder"); val mixC = Class.forName(PKG + "AudioMix"); val mixB = Class.forName(PKG + "AudioMix\$Builder")
+            val polC = Class.forName(PKG + "AudioPolicy"); val polB = Class.forName(PKG + "AudioPolicy\$Builder"); val am = AudioManager::class.java
+            ruleB.getConstructor(); ruleB.getMethod("setTargetMixRole", int); ruleB.getMethod("addMixRule", int, any); ruleB.getMethod("excludeMixRule", int, any)
+            mixB.getConstructor(Class.forName(PKG + "AudioMixingRule")); mixB.getMethod("setFormat", AudioFormat::class.java); mixB.getMethod("setRouteFlags", int)
+            polB.getConstructor(Context::class.java); polB.getMethod("addMix", mixC); polC.getMethod("createAudioRecordSink", mixC)
+            am.getMethod("registerAudioPolicy", polC); am.getMethod("unregisterAudioPolicy", polC)
+        }.onFailure { Log.w("PrivAudio", "숨은 기능에 못 닿음: $it") }.isSuccess
+    }
+
     class Route(val record: AudioRecord, private val undo: () -> Unit) {
         /** 길을 되돌림: 다른 앱 소리가 다시 스피커로 바로 나감 */
         fun close() { runCatching { record.stop() }; runCatching { record.release() }; undo() }
@@ -75,7 +88,9 @@ object PrivAudio {
 /**
  * 직접 캡처 권한 받기. 셸에서 한 번:
  *   adb shell am instrument -w --no-hidden-api-checks com.ddalkkak.eq/.engine.PrivInstr
- * finish() 를 부르지 않는 동안 유지되고, 명령이 끝나거나 ADB 가 다시 시작돼도 그대로임. 실행하면 앱이 한 번 다시 시작됨.
+ * 앱이 스스로 할 때는 --no-restart 를 붙임: 앱이 다시 시작되지 않고, 나중에 앱이 죽어도 시스템이 서비스를 다시 살려 줌
+ * (안 붙이면 앱이 죽을 때 안드로이드가 '시험이 끝남'으로 보고 앱을 강제 종료해서 EQ 가 꺼진 채 남음).
+ * finish() 를 부르지 않는 동안 유지되고, 명령이 끝나거나 ADB 가 다시 시작돼도 그대로임.
  */
 class PrivInstr : Instrumentation() {
     private var reopen = false          // 앱 화면을 보고 있었으면 다시 엶 (이 명령이 앱을 다시 시작시켜서)
@@ -110,11 +125,12 @@ class PrivInstr : Instrumentation() {
             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    /** 다른 자동화 도구가 쓰는 중이면 거절됨 → 앱부터 이어 두고 20초 동안 다시 시도. 2 = 접근성을 안 씀 (기본값이면 다른 접근성 서비스가 꺼짐) */
+    /** 다른 자동화 도구가 쓰는 중이면 거절됨 → 앱부터 이어 두고 20초 동안 다시 시도.
+     * 두 플래그를 꼭 같이: DONT_USE 만 주면 폰의 다른 접근성 서비스가 모두 끊기고, 명령이 끝나도 재부팅 전까지 안 돌아옴 (안드로이드 13~16) */
     @SuppressLint("DiscouragedPrivateApi", "BlockedPrivateApi")
     private fun connect(): android.app.UiAutomation {
         for (i in 0 until 20) {
-            try { return getUiAutomation(android.app.UiAutomation.FLAG_DONT_USE_ACCESSIBILITY) ?: error("연결 안 됨") }
+            try { return getUiAutomation(FLAGS) ?: error("연결 안 됨") }
             catch (e: Exception) {
                 if (i == 19) throw e
                 Log.w("PrivInstr", "다시 시도 $i: $e")
@@ -128,6 +144,8 @@ class PrivInstr : Instrumentation() {
     }
 
     companion object {
+        private const val FLAGS = android.app.UiAutomation.FLAG_DONT_USE_ACCESSIBILITY or
+            android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES
         private var shell: android.app.UiAutomation? = null
         /** 권한 놓기. 명령이 이미 끝났으면 못 놓을 수 있음 (그래도 앱은 더 안 쓰고, 프로세스가 끝나면 사라짐) */
         fun drop() { runCatching { shell?.dropShellPermissionIdentity() }; shell = null }

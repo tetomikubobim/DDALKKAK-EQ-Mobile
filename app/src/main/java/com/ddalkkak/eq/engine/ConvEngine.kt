@@ -43,7 +43,12 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
 
 
     /** IR 을 바꾸면 예전 것에서 새 것으로 0.3초 동안 크로스페이드 (프리앰프가 바뀌어도 툭 튀지 않게) */
-    fun setIr(irs: List<FloatArray>) { conv = Convolver(irs, block) }
+    fun setIr(irs: List<FloatArray>) { conv = Convolver(irs, block); holdUntil = 0 }
+
+    /** 출력 기기가 바뀌어 프로필이 바뀔 때: 새 IR 이 올 때까지 소리를 줄여 둠 (예전 프로필의 큰 소리가 새 기기로 나가지 않게). 안 오면 1.5초 뒤 저절로 풀림 */
+    fun hold() { holdUntil = android.os.SystemClock.elapsedRealtime() + 1500 }
+    fun release() { holdUntil = 0 }
+    @Volatile private var holdUntil = 0L
     // 오디오 스레드만
     private var convCur: Convolver? = null
     private var convOld: Convolver? = null
@@ -59,6 +64,7 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
     private var gotSignal = false
     private var outGain = 0f
     private val outStep = 1f / (0.3f * fs)
+    private val holdStep = 1f / (0.01f * fs)
     private var startedExcl: Set<Int>? = null
 
     // ----- 크로스피드 · 리버브: 다른 스레드가 정하고(want), 오디오 스레드가 부드럽게 따라감 (끊김·딸깍 없이) -----
@@ -215,7 +221,7 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
             deesser.process(inb)
             spatialBlock(inb)
             val c = conv
-            if (c !== convCur) { convOld = convCur; convCur = c; irMix = if (convOld == null) 1f else 0f }
+            if (c !== convCur) { convOld = convCur; convCur = c; if (outGain <= 0f) convOld = null; irMix = if (convOld == null) 1f else 0f }
             if (c == null) inb.copyInto(outb) else c.process(inb, outb)
             convOld?.let { o ->
                 o.process(inb, outOld)
@@ -226,8 +232,9 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
                 if (irMix >= 1f) convOld = null
             }
             // 시작: 첫 소리가 들어오면 0.3초 동안 키움 (그 사이 원래 소리는 줄어듦 → 두 소리가 겹쳐 커지지 않음)
-            if (outGain < 1f) for (i in 0 until block) {
-                if (gotSignal) outGain = minOf(1f, outGain + outStep)
+            val held = holdUntil != 0L && android.os.SystemClock.elapsedRealtime() < holdUntil
+            if (held || outGain < 1f) for (i in 0 until block) {
+                if (held) outGain = maxOf(0f, outGain - holdStep) else if (gotSignal) outGain = minOf(1f, outGain + outStep)
                 outb[2 * i] *= outGain; outb[2 * i + 1] *= outGain
             }
             limiter.process(outb, block)                                       // 안전장치: headroom 을 넘는 드문 경우에만

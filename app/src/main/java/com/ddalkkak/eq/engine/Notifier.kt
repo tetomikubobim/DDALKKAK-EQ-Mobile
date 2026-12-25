@@ -32,14 +32,15 @@ object Notifier {
     }
 
     /** spatial: 크로스피드 버튼 (null = 없음, true = 지금 켜짐 → '크로스피드 끄기') */
-    /** paused: 켜져 있지만 출력 기기에 맞는 프로필이 없어서 쉬는 중 (자동 전환) → 쉬는 문구 + '이 프로필 쓰기' */
+    /** paused: 켜져 있지만 출력 기기에 맞는 프로필이 없어서 쉬는 중 (자동 전환) → 쉬는 문구. 그때도 DSP 가 걸려 있으면 'DSP 작동 중' */
     fun build(ctx: Context, on: Boolean, profile: String, spatial: Boolean? = null, paused: Boolean = false): Notification {
         val ch = channel(ctx)
         val open = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val act = PendingIntent.getService(ctx, if (on) 1 else 2,
             Intent(ctx, EqService::class.java).setAction(if (on) ACTION_STOP else ACTION_START), PendingIntent.FLAG_IMMUTABLE)
-        val title = if (paused) "딸깍 EQ가 잠깐 쉬는 중이에요" else if (on) "딸깍 EQ가 켜져 있어요!" else "딸깍 EQ가 쉬는 중이에요"
-        val text = if (paused) "${AppState.output.value?.name ?: "이 기기"}용 프로필 없음" + (if (AppState.convRunning.value) " · DSP 만 걸려요" else "")
+        val dsp = paused && AppState.dspActiveNow
+        val title = if (dsp) "DSP 작동 중이에요" else if (paused) "딸깍 EQ가 잠깐 쉬는 중이에요" else if (on) "딸깍 EQ가 켜져 있어요!" else "딸깍 EQ가 쉬는 중이에요"
+        val text = if (paused) "${AppState.output.value?.name ?: "이 기기"}용 프로필 없음" + (if (dsp) " · EQ 는 안 걸려요" else "")
             else if (on) profile else "쿨쿨… 켜려면 '켜기'"
         val b = Notification.Builder(ctx, ch)
             .setSmallIcon(R.drawable.ic_stat_face)

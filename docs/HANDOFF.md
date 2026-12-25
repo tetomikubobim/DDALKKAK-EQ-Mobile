@@ -175,6 +175,22 @@ v1.3.0 위에서 작업. 버전은 1.4.0(10400)으로 올림 (사용자 결정, 
 - [x] 실제 재생 소리로 계산 확인 (12-24, S23, 유튜브 앱 소리, 설정 7가지 × 약 7초): 캡처한 입력을 PC 엔진에 같은 값으로 넣은 결과와 차이 -140 dB 아래, Vital 을 세게(배음 · 저음 컴프레서) 켰을 때만 -95 dB (프리앰프를 0.1 dB 로 반올림해서). 재생 끊김 0
 - [x] 폰 리모컨 (사용자 결정: 재생 · 이전/다음 · 위치 · 셔플 · 반복 · 곡 정보 · PC 볼륨 · 모드만, 탭 오른쪽 위 스위치로 끔. EQ 켜기 · 원음 비교 · 노래방 · 가사는 뺌): `link/PcRemote.kt` · `ui/RemoteScreen.kt`, PC 는 `app/core/remote.py` · `app/ui/phone_remote.py`, 형식은 PC `docs/mobile/protocol.md` 2.4
 - [x] 1.4.1 (12-24): 쉬는 중에 컨볼루션을 직접 켜면 `Profile.withoutEq` 로 DSP 만 (전에는 이어폰용 EQ 가 스피커에 걸림) · 시작을 여러 번 눌러도 한 번만 · DSP 탭에 쉬는 이유 · 그래프에 가운데 소리
+- [x] 1.4.2 (12-25, 태블릿에서 확인. 폰 S23(안드로이드 16)에서는 `--no-restart` 로 켜지는 것과 다른 접근성 서비스가 살아 있는 것 확인. 소리는 사용자가 폰에서 시험: 크로스피드 끊김 없음 · 갑자기 커지지 않음):
+  - 다른 앱의 접근성 서비스를 막던 것: `PrivInstr.FLAGS` = 3 (`DONT_USE_ACCESSIBILITY` 만 주면 막힘. `DONT_SUPPRESS_…` 도 같이). **2 로 되돌리지 말 것**
+  - 직접 캡처를 켠 앱이 죽으면 안 살아나던 것: `am instrument --no-restart` (다시 시작하면 시스템이 그 앱을 '시험용'으로 봐서 죽을 때 서비스까지 지움). 숨은 API 를 못 찾는 폰만 옛 방식 (`PrivAudio.reachable`)
+  - 큰 소리가 새는 틈: 떼기를 30초 미룸(`SessionBook`) · 출력이 바뀌면 프리앰프 먼저(`EqEngine.guard`, `ConvEngine.hold`) · 효과를 만들 때 값까지 같이 · 풀린 효과를 5초마다 확인(`dropBroken`)
+    태블릿에서 잰 값: 이어폰을 꽂은 뒤 큰 소리 130~215ms → 29~67ms, 멈췄다 재생 약 170ms → 0, 앱이 '닫힘'을 잘못 알린 뒤 20초 넘게 EQ 없음 → 계속 걸려 있음, 새 재생에 EQ 가 붙기까지 147~210ms → 92~162ms
+  - 새 재생의 큰 소리: `engine/StartGuard.kt` = 재생이 없을 때 세션 0 을 프리앰프만큼 낮춰 두고, EQ 가 붙고 80ms 뒤 풂. 실제 출력(`dumpsys media.audio_flinger` 의 Signal power history, 50ms 간격)으로 8dB 큰 소리 0.15초 → 1dB 안쪽
+    늘 낮춰 두고 EQ 의 프리앰프를 빼는 방식은 쓰지 말 것: 저지연 재생에는 안 먹어서 계속 크게 나고 알람은 작아짐 (잼)
+  - 죽었다 살아난 뒤 첫 붙이기가 거부되던 것(시스템에 남은 옛 효과): 0.5초마다 다섯 번까지 다시 (`SessionWatcher.retry`)
+  - 남은 것: '모든 앱 컨볼루션'으로 재생하는 중에 앱이 죽으면 다시 붙을 때까지 약 2.7초 원음 (태블릿 디버그 빌드). 앱 세션 모드는 옛 효과가 남아서 안 커짐.
+    단 죽자마자 (0.1초 안) 시스템이 BECOMING_NOISY(이어폰 빠짐 신호)를 보내서, 그 신호에 멈추는 앱은 스스로 멈춤 (신호가 오는 것까지만 잼)
+  - 저지연(FAST) 재생에는 세션 효과가 거부됨 (status -38 등) → `AppState.refusedApps` 로 홈에 안내. 직접 캡처에서는 걸리고 원음도 안 샘 (잼)
+  - 겹쳐 시작한 재생은 약 0.15초 5dB 안팎 커짐. 재생이 없을 때의 SoundPool 은 48kHz 그대로 · 44.1kHz 는 프리앰프만큼 작아짐 (잼)
+  - 로그 보내기: `engine/Feedback.kt` · `ui/SendLogDialog.kt`. 접수 주소와 규칙은 PC `app/core/feedback.py` · `tools/feedback/Code.gs` 와 같음 (받는 쪽은 안 고쳐도 됨, app 칸이 '폰 1.4.2')
+  - 문구: 쉬는 중(다른 기기의 프로필)이라도 DSP 가 걸려 있으면 홈·알림에 'DSP 작동 중' (`AppState.dspActive`). 태블릿에서 확인, 폰 S23 에도 설치 (12-25 10:44, 폰에서 문구는 아직 안 봄)
+  - 시험용 FIR: `release/test_ir/` (git 제외) — `test_phone.wav`(400Hz~3kHz 만), `test_left_muffled.wav`(왼쪽만 먹먹)
+  - 직접 캡처 권한을 손으로 줄 때 `am instrument` 에 `-w` 를 꼭 붙일 것. `--no-restart` 만 주고 `-w` 를 빼면 시스템에 빈 기록이 남아 그 뒤로 계속 거부됨 (강제 종료해도 안 풀림, 태블릿에서 겪음)
 - [x] 새 버전 알림 (12-24): 앱을 열 때 하루 한 번 확인 → 홈 카드 (`Updater.daily` · `UpdateBanner`). 1.3.0 이하는 이 기능이 없어서 알림이 안 감
 - [x] DSP 탭 곡선 (12-24): `dsp/DspCurve.kt`(실제 처리 코드에 임펄스를 통과시켜 잼, PC DSP 탭과 같은 뜻) · `ui/DspGraph.kt`. 소리에 따라 달라지는 것(Bass Comp · Drive · 디에서)은 안 보임
 - 안 넣음: 스템EQ, BRIR 파일 가져오기. 곡 음량 맞춤은 비추천으로 둠. 라우드니스 보정도 안 넣기로 함 (사용자 결정, 12-24)

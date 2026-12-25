@@ -23,6 +23,10 @@ data class HomeState(
     val playingKnown: Boolean = false,
     val excluded: Set<String> = emptySet(),
     val noCapture: Set<String> = emptySet(),
+    /** 폰이 효과를 거부한 앱 */
+    val refused: Set<String> = emptySet(),
+    /** 컨볼루션이 돌고 켠 DSP 가 있음 */
+    val dsp: Boolean = false,
 )
 
 enum class Tone { OFF, OK, WAIT, WARN }
@@ -33,7 +37,7 @@ fun homeStatus(s: HomeState, label: (String) -> String = { it }): Pair<String, T
         !s.enabled -> return "꺼짐" to Tone.OFF
         s.profile == null -> return "고른 프로필이 없어서 소리를 바꾸지 않아요" to Tone.WARN
         !s.processing -> return "설정에서 '오디오 처리'가 꺼져 있어서 소리를 바꾸지 않아요 (다른 EQ 앱에 양보 중)" to Tone.WARN
-        s.paused && s.convRunning -> return "DSP 만 걸려요 — '${s.profile}' 은(는) 다른 기기에 연결된 프로필이라 EQ 는 쉬어요 (지금 출력: ${s.output ?: "-"})" to Tone.WARN
+        s.paused && s.dsp -> return "DSP 작동 중 — '${s.profile}' 은(는) 다른 기기에 연결된 프로필이라 EQ 는 안 걸려요 (지금 출력: ${s.output ?: "-"})" to Tone.OK
         s.paused -> return "쉬는 중 — '${s.profile}' 은(는) 다른 기기에 연결된 프로필이에요 (지금 출력: ${s.output ?: "-"})" to Tone.WARN
         !s.running -> return if (s.startFailed) "시작하지 못했어요. 껐다가 다시 켜 주세요" to Tone.WARN else "시작하는 중…" to Tone.WAIT
         s.original -> return "원음을 듣는 중이에요 (비교)" to Tone.WARN
@@ -61,6 +65,7 @@ fun homeStatus(s: HomeState, label: (String) -> String = { it }): Pair<String, T
     if (apps.isNotEmpty() && (s.playing.isEmpty() || apps.any { it.isEmpty() }))
         return "재생 앱 ${apps.size}개에 ${by}적용 중" to Tone.OK
     if (s.playing.isNotEmpty()) return if (s.playing.all { it in s.excluded }) "지금 재생 중인 ${names(s.playing)}: 제외한 앱이라 소리를 바꾸지 않아요" to Tone.WAIT
+        else if ((s.playing - s.excluded).all { it in s.refused }) "${names(s.playing - s.excluded)}에는 일반 EQ 를 걸 수 없어요 (지연을 줄여 재생하는 앱일 수 있어요). 설정의 '모든 앱 컨볼루션'을 켜면 걸려요" to Tone.WARN
         else "${names(s.playing - s.excluded)}에 아직 안 걸렸어요. 재생을 한 번 멈췄다 다시 틀어 보세요" to Tone.WARN
     return "켜져 있어요. 음악을 틀면 걸려요" to Tone.WAIT
 }

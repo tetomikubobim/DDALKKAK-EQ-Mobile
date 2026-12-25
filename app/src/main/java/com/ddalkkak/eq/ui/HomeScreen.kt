@@ -156,8 +156,10 @@ private fun StatusLine(enabled: Boolean, profile: String?, processing: Boolean, 
     val dump = remember { ctx.checkSelfPermission(android.Manifest.permission.DUMP) == android.content.pm.PackageManager.PERMISSION_GRANTED }
     var late by remember { mutableStateOf(false) }
     LaunchedEffect(enabled, running) { late = false; if (enabled && !running) { kotlinx.coroutines.delay(2000); late = true } }
+    val refused by AppState.refusedApps.collectAsState()
+    val dsp by AppState.dspActive.collectAsState(AppState.dspActiveNow)
     val (text, tone) = homeStatus(HomeState(enabled, profile, processing, paused, output, running, late, bypass, mode, convRunning,
-        live, attached, playing, dump, excluded, noCap)) { appLabel(ctx, it) }
+        live, attached, playing, dump, excluded, noCap, refused, dsp)) { appLabel(ctx, it) }
     Hint(text, when (tone) { Tone.OK -> C.Accent; Tone.WARN -> C.Orange; else -> C.Text2 })
 }
 

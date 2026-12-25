@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -34,6 +35,7 @@ class EqService : Service() {
      * 모드를 바꿀 때 효과를 떼었다 붙이지 않고 값만 바꿔서, 그 사이 프리앰프가 빠진 큰 소리가 새지 않게 함.
      */
     private val engine = EqEngine("EqService")
+    private val startGuard = StartGuard()
     private var mode: String? = null
     private var watcher: SessionWatcher? = null
     private val live = LinkedHashMap<Int, String>()      // 지금 살아 있는 세션 → 패키지 ("" = 모름)
@@ -46,8 +48,10 @@ class EqService : Service() {
             val s = i.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, AudioEffect.ERROR_BAD_VALUE)
             if (s <= 0) return
             val pkg = i.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME).orEmpty()
-            if (i.action == AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION) sessionOpened(s, pkg, "재생 앱이 알림")
-            else sessionClosed(s, pkg)
+            val w = watcher
+            if (i.action == AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION) { if (sessionOpened(s, pkg, "재생 앱이 알림")) w?.opened(s) }
+            // 닫았다고 알리고도 계속 재생하는 앱이 있어서 재생 목록으로 확인한 뒤에 뗌
+            else if (w != null) w.closed(s) else sessionClosed(s, pkg)
         }
     }
 
@@ -61,6 +65,7 @@ class EqService : Service() {
         reconcile()
         val ok = s in engine.sessions
         val why = whyNot(live[s].orEmpty())
+        live[s].orEmpty().let { p -> if (p.isNotEmpty()) AppState.refusedApps.value = if (!ok && why == null && engine.refused) AppState.refusedApps.value + p else AppState.refusedApps.value - p }
         if (!known || ok) {
             when {
                 ok -> AppState.logSession(pkg.ifBlank { "($via)" }, s, "열림", "적용")
@@ -73,12 +78,38 @@ class EqService : Service() {
     }
 
     @Synchronized
-    private fun sessionClosed(s: Int, pkg: String) {
-        live.remove(s)
+    private fun sessionClosed(s: Int, name: String = "") {
+        val pkg = name.ifBlank { live[s].orEmpty() }
+        if (live.remove(s) == null && s !in engine.sessions) return
         reported.remove(s); preConvSessions.remove(s)
+        AppState.refusedApps.value -= pkg
         engine.detach(s)
         AppState.logSession(pkg, s, "닫힘", "해제")
         publish()
+    }
+
+    @Volatile private var lastParams: EngineParams = EngineParams.OFF
+
+    /** 앱마다 EQ 를 붙일 때만 (전역 모드는 늘 걸려 있고, 컨볼루션 중에는 우리 소리까지 작아지므로 안 씀) */
+    private fun setStartGuard() {
+        val p = lastParams
+        startGuard.setGain(if (p.enabled && mode != "global" && !AppState.convRunning.value && AppState.processing.value) maxOf(p.gainL, p.gainR) else 0f)
+    }
+
+    /** 효과가 떨어져 나간 세션을 다시 붙임. 안 되면 찾는 쪽이 이어서 시도 */
+    private fun reattach(lost: List<Int>) {
+        if (lost.isEmpty()) return
+        reconcile()
+        for (s in lost) if (s !in engine.sessions) watcher?.lost(s)
+    }
+
+    /** 출력 기기가 바뀌어 프로필이 바뀌기 직전: 새 값을 계산하는 동안 프리앰프부터 내리고, 컨볼루션은 잠깐 줄여 둠 */
+    private fun guardSwitch(p: com.ddalkkak.eq.model.Profile) {
+        val (l, r) = EqEngine.gains(p, AppState.fir(p))
+        engine.guard(l, r)
+        conv?.hold()
+        // 그사이 출력이 도로 바뀌어 새 값이 안 오면 원래 값으로
+        scope.launch { kotlinx.coroutines.delay(1500); if (engine.guarded) engine.update(lastParams) }
     }
 
     /** 이 앱에 EQ 를 안 거는 이유 (걸어야 하면 null) */
@@ -134,6 +165,7 @@ class EqService : Service() {
         ContextCompat.registerReceiver(this, receiver, f, ContextCompat.RECEIVER_EXPORTED)
 
         engine.frameMs = AppState.dpFrameMs.value
+        AppState.beforeSwitch = ::guardSwitch
         scope.launch { AppState.attachMode.collect { m -> switchMode(m) } }
         scope.launch {
             // 처리 단위를 바꾸면 효과를 새로 만들어야 함 (설정이 만들 때만 적용됨)
@@ -142,7 +174,7 @@ class EqService : Service() {
             }
         }
         scope.launch {
-            combine(AppState.excludedApps, AppState.processing) { _, _ -> Unit }.collect { reconcile() }
+            combine(AppState.excludedApps, AppState.processing) { _, _ -> Unit }.collect { reconcile(); setStartGuard() }
         }
         scope.launch {
             // 자동으로 쉬면 컨볼루션(재생 캡처)도 멈춤 (원래 소리 그대로)
@@ -164,12 +196,12 @@ class EqService : Service() {
                 val prof = a[0] as com.ddalkkak.eq.model.Profile?
                 EqEngine.render(prof, a[1] as Boolean, a[2] as Boolean, a[3] as Boolean, lim,
                     com.ddalkkak.eq.dsp.DpModel.BandLayout(frame), AppState.fir(prof))
-            }.distinctUntilChanged().collect { engine.update(it) }
+            }.collect { lastParams = it; reattach(engine.update(it)); setStartGuard() }        // 같은 값이면 engine 이 건너뜀
         }
         scope.launch {
             // 컨볼루션 시작/끝 · 캡처 안 되는 앱이 바뀌면 세션마다 음소거/EQ 를 다시 고름 (+ 캡처 대상도 다시)
             combine(AppState.convRunning, AppState.noCaptureApps) { _, _ -> Unit }.collect {
-                synchronized(this@EqService) { reconcile(); refreshCapture() }
+                synchronized(this@EqService) { setStartGuard(); reconcile(); refreshCapture() }
             }
         }
         scope.launch {
@@ -177,26 +209,26 @@ class EqService : Service() {
             combine(AppState.current().combine(AppState.autoPaused) { p, paused -> if (paused) p?.withoutEq() else p }, AppState.compare, AppState.bypass, AppState.convRunning) { prof, cmp, byp, on ->
                 if (on) Triple(prof, cmp, byp) else null
             }.combine(dspSetting()) { a, dsp -> a?.let { t -> Triple(t, t.first?.let(AppState::dspHeadroomDb) ?: 0.0, dsp) } }   // dsp 까지 넣어야 프리앰프가 같아도 DSP 값이 전해짐
-            .distinctUntilChanged().collect { a ->
+            .distinctUntilChanged().conflate().collect { a ->
                 val c = conv ?: return@collect
                 val (t, hr, _) = a ?: return@collect
-                val p = t.first ?: return@collect
-                applyTone(c, p, hr, t.second && t.third)
+                val p = t.first ?: run { applySpatial(c, t.second && t.third || AppState.spatialBypass.value); return@collect }      // 프로필이 없으면 DSP 만
+                val off = t.second && t.third
+                // DSP 가 소리를 키우면 프리앰프(IR)를 먼저 내린 뒤에 켜고, 줄이면 DSP 부터 뺌 → 바꾸는 동안 커지지 않게
+                val up = c === lastIrConv && hr > lastHeadroom + 0.05; val down = c === lastIrConv && hr < lastHeadroom - 0.05
+                lastHeadroom = hr
+                if (!up) { applyTone(c, p, hr, off); applySpatial(c, off || AppState.spatialBypass.value); if (down) kotlinx.coroutines.delay(100) }
                 val ir = convIr(p, t.second, t.third, hr)
                 // 같은 IR 이면 그대로 (리버브 양만 바꿨을 때 등 — 새로 만들면 컨볼루션 기록이 지워져 딸깍 소리)
                 val last = lastIr
-                if (c === lastIrConv && last != null && last.size == ir.size && last.indices.all { last[it].contentEquals(ir[it]) }) return@collect
-                c.setIr(ir); lastIr = ir; lastIrConv = c
+                if (c === lastIrConv && last != null && last.size == ir.size && last.indices.all { last[it].contentEquals(ir[it]) }) c.release()
+                else { c.setIr(ir); lastIr = ir; lastIrConv = c }
+                if (up) { kotlinx.coroutines.delay(320); applyTone(c, p, hr, off); applySpatial(c, off || AppState.spatialBypass.value) }
             }
         }
         scope.launch {
-            // 크로스피드·리버브 (앱 설정, 프로필과 무관). 잠깐 끄고 비교할 때 IR·프리앰프는 그대로 → 음량 맞음
-            combine(AppState.compare, AppState.bypass, AppState.convRunning, AppState.spatialBypass, spatialSetting()) { cmp, byp, on, sb, st ->
-                if (on) listOf(cmp && byp || sb, st) else null
-            }.distinctUntilChanged().collect { a ->
-                val c = conv ?: return@collect
-                applySpatial(c, (a ?: return@collect)[0] as Boolean)
-            }
+            // 크로스피드를 잠깐 끄고 비교: IR·프리앰프는 그대로 → 음량 맞음 (켜고 끄기 · 리버브는 위에서 프리앰프와 차례를 맞춰서)
+            AppState.spatialBypass.collect { sb -> conv?.let { applySpatial(it, sb || AppState.compare.value && AppState.bypass.value) } }
         }
         scope.launch {
             // 제외한 앱이 바뀌면 캡처를 다시 (제외 앱은 캡처에서도 빼서 원래 소리 그대로)
@@ -205,8 +237,10 @@ class EqService : Service() {
         scope.launch { AppState.limiter.collect { conv?.limiterOn = it } }
         scope.launch {
             val watch = CaptureWatch()
+            var n = 0
             while (true) {
                 kotlinx.coroutines.delay(1000)
+                if (++n % 5 == 0) reattach(engine.dropBroken())
                 val c = conv
                 AppState.convInputRms.value = c?.inputRms ?: 0f
                 if (c == null) { watch.reset(); continue }
@@ -219,8 +253,9 @@ class EqService : Service() {
             }.combine(AppState.convRunning) { t, on -> if (on) "컨볼루션 · $t" else t }
                 .combine(spatialState()) { t, sp -> t to sp }
                 .combine(AppState.autoPaused) { (t, sp), paused -> Triple(t, sp, paused) }
-                .combine(AppState.output) { a, _ -> a }.distinctUntilChanged()      // 쉬는 중 문구에 출력 기기 이름
-                .collect { (t, sp, paused) -> updateNotification(t, sp, paused) }
+                // 쉬는 중 문구에 출력 기기 이름 · DSP 가 걸려 있는지
+                .combine(combine(AppState.output, AppState.dspActive) { o, d -> o to d }) { a, b -> a to b }.distinctUntilChanged()
+                .collect { (a, _) -> updateNotification(a.first, a.second, a.third) }
         }
     }
 
@@ -240,13 +275,11 @@ class EqService : Service() {
             // 세션을 알려 주지 않는 앱(유튜브 등)은 재생 목록에서 직접 찾음
             watcher = SessionWatcher(this,
                 onFound = { s, pkg, via -> sessionOpened(s, pkg, "찾음: $via") },
-                onGone = { s ->
-                    synchronized(this) {
-                        live.remove(s); reported.remove(s); engine.detach(s); publish()
-                    }
-                }).also { it.start() }
+                onGone = { s -> sessionClosed(s) },
+                onIdle = { if (it) startGuard.arm() else startGuard.disarm() }).also { it.start() }
         }
         reconcile()
+        setStartGuard()
         if (m == "global" && prev != "global") AppState.logSession("(전역)", 0, "열림",
             if (0 in engine.sessions) "적용" else whyNot("") ?: "붙이기 실패: ${engine.lastError}")
     }
@@ -273,8 +306,11 @@ class EqService : Service() {
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(receiver) }
+        AppState.beforeSwitch = null
         stopConv()
         watcher?.stop()
+        startGuard.release()
+        AppState.refusedApps.value = emptySet()
         engine.releaseAll()
         live.clear()
         publish()
@@ -301,6 +337,8 @@ class EqService : Service() {
     private var conv: ConvEngine? = null
     @Volatile private var lastIr: List<FloatArray>? = null
     @Volatile private var lastIrConv: ConvEngine? = null
+    /** 마지막 IR 이 DSP 몫으로 내려 둔 프리앰프 (dB) */
+    @Volatile private var lastHeadroom = 0.0
     /** 컨볼루션을 시작할 때 이미 있던 세션 (캡처가 안 되므로 일반 EQ) */
     private val preConvSessions = HashSet<Int>()
     private var projection: android.media.projection.MediaProjection? = null
@@ -382,11 +420,7 @@ class EqService : Service() {
     /** 캡처가 비어 있는데 재생 중(started)인 음소거 앱이 있으면 → 캡처를 막는 앱인지 판단 (CaptureWatch) */
     private fun detectNoCapture(watch: CaptureWatch) {
         if (!AudioInfo.hasDump(this)) return
-        val txt = runCatching {
-            val p = ProcessBuilder("dumpsys", "audio").redirectErrorStream(true).start()
-            p.inputStream.bufferedReader().readText().also { p.waitFor() }
-        }.getOrDefault("")
-        val started = AudioInfo.parsePlayback(txt).filter { it.second == "started" }.map { it.third }.toSet()
+        val started = AudioInfo.parsePlayback(AudioInfo.audioDump()).filter { it.second == "started" }.map { it.third }.toSet()
         for ((pkg, keep) in watch.judge(mutedApps().filterKeys { it in started }.values.toSet())) {
             AppState.markNoCapture(pkg, true, keep)
             AppState.logSession(pkg, 0, "컨볼루션", if (keep) "캡처가 안 되는 앱 → 일반 EQ 로 처리" else "캡처가 오래 비어 있음 → 이번만 일반 EQ 로")
@@ -474,8 +508,10 @@ class EqService : Service() {
             c.onLost = { why -> scope.launch { convLost(c, why) } }
             c.limiterOn = AppState.limiter.value
             AppState.active?.let { if (AppState.autoPaused.value) it.withoutEq() else it }?.let {
-                c.setIr(convIr(it, AppState.compare.value, AppState.bypass.value))
-                applyTone(c, it, AppState.dspHeadroomDb(it), AppState.compare.value && AppState.bypass.value)
+                val hr = AppState.dspHeadroomDb(it)
+                val ir = convIr(it, AppState.compare.value, AppState.bypass.value, hr)
+                c.setIr(ir); lastIr = ir; lastIrConv = c; lastHeadroom = hr
+                applyTone(c, it, hr, AppState.compare.value && AppState.bypass.value)
             }
             AppState.spatialBypass.value = false
             applySpatial(c, AppState.compare.value && AppState.bypass.value)

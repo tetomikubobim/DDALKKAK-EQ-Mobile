@@ -71,16 +71,44 @@ object AudioInfo {
 
     private val CONFIG = Regex("""u/pid:(\d+)/\d+ state:(\w+) .*?usage=(\w+).*?sessionId:(\d+)""")
 
+    /** 재생 목록의 한 줄. state: idle · started · paused · stopped */
+    data class Player(val uid: Int, val state: String, val session: Int)
+
+    /** 'dumpsys audio' 재생 목록 — 음악·영상 재생만 (상태는 모두). 재생 목록이 아예 없는 글이면 null (못 읽음) */
+    fun parsePlayers(text: String): List<Player>? {
+        if (!text.contains("AudioPlaybackConfiguration") && !text.contains("PlaybackActivityMonitor")) return null
+        return text.lineSequence()
+            .filter { "AudioPlaybackConfiguration" in it && "SoundPool" !in it }
+            .mapNotNull { CONFIG.find(it) }
+            .filter { it.groupValues[3] in setOf("USAGE_MEDIA", "USAGE_GAME", "USAGE_UNKNOWN") }
+            .map { Player(it.groupValues[1].toInt(), it.groupValues[2], it.groupValues[4].toInt()) }
+            .toList()
+    }
+
     /** 'dumpsys audio' 재생 목록 → (uid, 상태, 세션) — 음악·영상 재생(started/paused)만 */
-    fun parsePlayback(text: String): List<Triple<Int, String, Int>> = text.lineSequence()
-        .filter { "AudioPlaybackConfiguration" in it && "SoundPool" !in it }
-        .mapNotNull { CONFIG.find(it) }
-        .map { Triple(it.groupValues[1].toInt(), it.groupValues[2], it.groupValues[4].toInt()) to it.groupValues[3] }
-        .filter { (c, usage) -> c.second in setOf("started", "paused") && c.first >= 10000 &&
-            usage in setOf("USAGE_MEDIA", "USAGE_GAME", "USAGE_UNKNOWN") }
-        .map { it.first }
+    fun parsePlayback(text: String): List<Triple<Int, String, Int>> = parsePlayers(text).orEmpty()
+        .filter { it.state in setOf("started", "paused") && it.uid >= 10000 }
+        .map { Triple(it.uid, it.state, it.session) }
         .distinctBy { it.third }
-        .toList()
+
+    private val audioService by lazy {
+        runCatching { @android.annotation.SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+            Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java).invoke(null, "audio") as android.os.IBinder? }.getOrNull()
+    }
+
+    /** 'dumpsys audio' 글 (DUMP 권한). 명령을 새로 띄우지 않고 바로 물어봄 → 새 재생에 EQ 가 더 빨리 걸림. 안 되면 명령으로 */
+    fun audioDump(): String {
+        audioService?.let { b ->
+            runCatching {
+                val (r, w) = android.os.ParcelFileDescriptor.createPipe()
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(r).use { ins ->
+                    w.use { b.dumpAsync(it.fileDescriptor, emptyArray()) }
+                    ins.bufferedReader().readText()
+                }
+            }.getOrNull()?.takeIf { parsePlayers(it) != null }?.let { return it }
+        }
+        return dumpsys("audio")
+    }
 
     private fun dumpsys(service: String): String = runCatching {
         val p = ProcessBuilder("dumpsys", service).redirectErrorStream(true).start()
@@ -93,7 +121,7 @@ object AudioInfo {
     fun tracks(ctx: Context): List<Track> {
         val own = android.os.Process.myUid()
         val fl = parseFlinger(dumpsys("media.audio_flinger"))
-        return parsePlayback(dumpsys("audio")).filter { it.first != own }.map { (uid, state, s) ->
+        return parsePlayback(audioDump()).filter { it.first != own }.map { (uid, state, s) ->
             val f = fl[s]
             Track(ctx.packageManager.getNameForUid(uid).orEmpty().substringBefore(":"), uid, s, state,
                 f?.second?.first ?: 0, f?.first?.let(::formatName) ?: "-", f?.second?.second ?: 0, f?.third)

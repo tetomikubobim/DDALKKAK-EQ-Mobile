@@ -282,6 +282,9 @@ fun SettingsScreen(modifier: Modifier, onOpenLink: () -> Unit) {
             LinkRow("이 앱 (안드로이드)", APP_REPO)
             LinkRow("PC 프로그램 (측정 · AutoEQ · 개인화)", PC_REPO)
         }
+
+        SectionLabel("개발자에게")
+        FeedbackCard()
         VSpace(24)
     }
 }
