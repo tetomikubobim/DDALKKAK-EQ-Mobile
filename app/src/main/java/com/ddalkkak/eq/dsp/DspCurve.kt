@@ -8,7 +8,7 @@ import kotlin.math.sin
 
 /**
  * DSP 탭 그래프: 켠 DSP 를 실제 처리 코드(ConvEngine 과 같은 차례)에 왼쪽 임펄스로 통과시켜 잰 크기 응답. PC DSP 탭과 같은 것.
- * 소리에 따라 달라지는 것(Bass Comp · Drive 배음 · 디에서)은 빼고 잼. EQ · 프리앰프도 안 들어감.
+ * 소리에 따라 달라지는 것(Bass Comp · 배음 · 진공관의 곡선 · 디에서)은 빼고 잼. EQ · 프리앰프도 안 들어감.
  */
 object DspCurve {
     val FREQ: DoubleArray = geomspace(20.0, 20000.0, 161)
@@ -21,19 +21,23 @@ object DspCurve {
     /** center: 좌우에 똑같이 든 소리(보컬 등)가 한쪽 귀에 닿는 것, same: 왼→왼, cross: 왼→오 (좌우를 섞는 것이 없으면 null, 그때 center = same) */
     class Result(val center: DoubleArray, val same: DoubleArray, val cross: DoubleArray?)
 
-    fun measure(vital: VitalSettings?, model: SpatialModel?, reverb: Pair<List<FloatArray>, List<FloatArray>>? = null): Result {
+    fun measure(vital: VitalSettings?, model: SpatialModel?, reverb: Pair<List<FloatArray>, List<FloatArray>>? = null,
+                deep: DeepBassSettings? = null, tube: TubeSettings? = null): Result {
         // 울림은 주파수마다 촘촘히 오르내려서 1/6 옥타브로 고르게, 나머지는 그 주파수 그대로
         val smooth = reverb != null && model != null
-        val x = run(vital, model, reverb, 0f)
+        val x = run(vital, model, reverb, deep, tube, 0f)
         val same = db(x, 0, smooth)
         val cross = db(x, 1, smooth).takeIf { c -> c.max() > FLOOR } ?: return Result(same, same, null)
-        return Result(db(run(vital, model, reverb, 1f), 0, smooth), same, cross)
+        return Result(db(run(vital, model, reverb, deep, tube, 1f), 0, smooth), same, cross)
     }
 
     /** 왼쪽 임펄스 1 · 오른쪽 임펄스 right 를 통과시킴 */
-    private fun run(vital: VitalSettings?, model: SpatialModel?, reverb: Pair<List<FloatArray>, List<FloatArray>>?, right: Float): FloatArray {
+    private fun run(vital: VitalSettings?, model: SpatialModel?, reverb: Pair<List<FloatArray>, List<FloatArray>>?,
+                    deep: DeepBassSettings?, tube: TubeSettings?, right: Float): FloatArray {
         val x = FloatArray(2 * N).also { it[0] = 1f; it[1] = right }
-        if (vital != null) VitalProcessor(vital.copy(drive = 0.0, bassComp = 0.0), gainDb = Vital.trimDb(vital)).process(x, N)
+        if (vital != null) VitalProcessor(vital, gainDb = Vital.trimDb(vital), linear = true).process(x, N)
+        if (deep != null) DeepBassFx(deep).process(x, N)
+        if (tube != null) TubeProcessor(tube, linear = true).process(x, N)
         if (model != null) {
             val dry = x.copyOf()
             SpatialIir(model, FS).process(dry, x, N)

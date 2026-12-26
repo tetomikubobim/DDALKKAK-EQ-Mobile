@@ -59,7 +59,7 @@ class VitalTest {
     /** levelDb: 프리앰프가 앞에 있는 PC 와 같은 소리 (작게 넣고 도로 키운 것과 같음) */
     @Test fun levelIsSameAsPreampBefore() {
         val n = 9600; val db = -7.3; val g = 10.0.pow(db / 20)
-        val s = VitalSettings(process = 100.0, bass = -80.0, bassComp = 70.0, drive = 60.0, expander = 40.0, lcGain = 50.0)
+        val s = VitalSettings(process = 100.0, bass = -80.0, bassComp = 70.0, drive = 60.0, expander = 40.0, lcGain = 50.0, split = true, tight = 60.0)
         val a = input(n, g); VitalProcessor(s).process(a, n)
         val b = input(n); VitalProcessor(s, levelDb = db).process(b, n)
         for (i in a.indices) assertEquals(a[i] / g, b[i].toDouble(), 2e-6)
@@ -80,7 +80,7 @@ class VitalTest {
         val dark = DoubleArray(n) { if (Eq.PREAMP_GRID[it] > 2000) -10.0 else 0.0 }
         val bright = DoubleArray(n) { if (Eq.PREAMP_GRID[it] > 2000) 5.0 else 0.0 }
         assertEquals(0.0, Vital.headroomDb(s, listOf(dark), 0.0), 1e-9)
-        assertTrue(Vital.headroomDb(s, listOf(dark, bright), -5.0) in 2.0..6.0)
+        assertTrue(Vital.headroomDb(s, listOf(dark, bright), -5.0) in 4.0..7.0)
     }
 
     /** 켜고 끄고 값을 이리저리 바꿔도 툭 튀지 않음 (그냥 갈아탈 때 생기는 딸깍의 1/300 아래) · 끄면 원음 */
@@ -117,8 +117,44 @@ class VitalTest {
         assertEquals(0.0, Vital.headroomDb(s, listOf(DoubleArray(Eq.PREAMP_GRID.size)), -6.0), 1e-9)
     }
 
+    /** 예전 눈금으로 저장된 값은 PC 와 같은 자리로, 한 번만 */
+    @Test fun oldScaleMovesLikePc() {
+        val old = root.getJSONArray("old")
+        for (k in 0 until old.length()) {
+            val o = old.getJSONObject(k); val moved = vitalFromJson(o.getJSONObject("old"))
+            assertEquals("$k", vitalFromJson(o.getJSONObject("new")), moved)
+            assertEquals("$k 다시 읽어도 그대로", moved, vitalFromJson(JSONObject(moved.toJson().toString())))
+        }
+        assertEquals(6, old.length())
+    }
+
+    /** 저음 컴프레서는 좌우를 더한 소리를 봄 (원본과 같음): 뒤집힌 소리는 안 눌림, 한쪽만 나면 절반 크기의 양쪽과 같음 */
+    @Test fun compressorHearsLeftPlusRight() {
+        val s = VitalSettings(process = 100.0, bass = -60.0, bassComp = 40.0, harmonicsOn = false); val n = 48000
+        fun left(comp: Double, l: Double, r: Double): Double {
+            val x = FloatArray(2 * n) { k -> ((if (k % 2 == 0) l else r) * sin(w * 50 * (k / 2))).toFloat() }
+            VitalProcessor(s.copy(bassComp = comp), gainDb = 0.0).process(x, n)
+            var m = 0f; for (i in n / 2 until n) m = maxOf(m, abs(x[2 * i])); return m / l
+        }
+        val free = left(40.0, 1e-4, 1e-4); val both = left(40.0, 0.05, 0.05); val alone = left(40.0, 0.05, 0.0)
+        assertEquals("작은 소리는 컴프레서를 끈 것과 같음", left(0.0, 0.05, 0.05), free, 0.02)
+        assertEquals("뒤집힌 소리", free, left(40.0, 0.05, -0.05), 1e-4)
+        assertEquals("한쪽만", left(40.0, 0.025, 0.025), alone, 2e-3)
+        assertTrue("$free > $alone > $both", alone < free * 0.9 && both < alone * 0.9)
+    }
+
+    /** 저음 나누기: Drive 는 앞의 Soft 단에만, Bass 를 끄면 나누기도 꺼짐 */
+    @Test fun splitBass() {
+        val f = doubleArrayOf(57.0, 1000.0); val s = VitalSettings(process = 60.0, split = true, soft = 60.0, tight = 40.0)
+        val one = Vital.responseDb(s.copy(process = 0.0), f); val rear = Vital.responseDb(VitalSettings(process = 60.0, bass = 40.0), f); val all = Vital.responseDb(s, f)
+        for (i in f.indices) assertEquals(one[i] + rear[i], all[i], 0.02)                  // 입력단 고역통과(3 Hz)가 한 번 더 들어간 만큼만 다름
+        assertTrue(one[0] > 5 && Vital.responseDb(s.copy(process = 0.0, drive = 100.0), f)[0] > one[0] + 3)
+        assertEquals(Vital.responseDb(s.copy(bassOn = false, split = false), f)[0], Vital.responseDb(s.copy(bassOn = false), f)[0], 0.0)
+        assertEquals(s.live(), s.live().live())
+    }
+
     @Test fun jsonKeepsAll() {
-        val s = VitalSettings(1.0, -2.0, 3.0, 4000.0, 5000.0, 6.0, 7.0, 8.0, false, true, false, true, false)
+        val s = VitalSettings(1.0, -2.0, 3.0, 4000.0, 5000.0, 6.0, 7.0, 8.0, true, 9.0, 10.0, false, true, false, true, false)
         assertEquals(s, vitalFromJson(JSONObject(s.toJson().toString())))
         assertEquals(VitalSettings(), vitalFromJson(JSONObject()))
         assertEquals(100.0, vitalFromJson(JSONObject("""{"process":999}""")).process, 0.0)

@@ -101,10 +101,11 @@ object AppState {
     val guideDone: StateFlow<Boolean> = _guideDone.asStateFlow()
     fun finishGuide() { _guideDone.value = true; store.guideDone = true }
 
-    fun setSpatialOn(on: Boolean) { spatialBypass.value = false; _spatialOn.value = on; store.spatialOn = on }
+    fun setSpatialOn(on: Boolean) { if (on) addCard(DspKind.SPATIAL); spatialBypass.value = false; _spatialOn.value = on; store.spatialOn = on }
     /** 컨볼루션이 멈춤: DSP 도 다 끔. 사용자가 켜 둔 것은 기억해서, 저절로 이어질 때(직접 캡처) 되돌림 */
-    fun suspendDsp() { spatialBypass.value = false; _spatialOn.value = false; vitalBypass.value = false; _vitalOn.value = false; _deesserOn.value = false }
-    fun resumeDsp() { if (store.spatialOn) _spatialOn.value = true; if (store.vitalOn) _vitalOn.value = true; if (store.deesserOn) _deesserOn.value = true }
+    fun suspendDsp() { spatialBypass.value = false; _spatialOn.value = false; vitalBypass.value = false; _vitalOn.value = false; _deesserOn.value = false; _deepBassOn.value = false; _tubeOn.value = false }
+    fun resumeDsp() { if (store.spatialOn) _spatialOn.value = true; if (store.vitalOn) _vitalOn.value = true; if (store.deesserOn) _deesserOn.value = true
+        if (store.deepBassOn) _deepBassOn.value = true; if (store.tubeOn) _tubeOn.value = true }
     fun setReverbOn(on: Boolean) { _reverbOn.value = on; store.reverbOn = on }
     fun setReverbAmount(v: Double) { _reverbAmount.value = v; store.reverbAmount = v.toFloat() }
     /** 지금 크로스피드(+리버브)가 프리앰프를 얼마나 더 내리는지 (컨볼루션에서만) */
@@ -117,27 +118,80 @@ object AppState {
     val vital: StateFlow<com.ddalkkak.eq.dsp.VitalSettings> = _vital.asStateFlow()
     /** 잠깐 빼고 비교 (프리앰프는 그대로라 같은 크기로 들림) */
     val vitalBypass = MutableStateFlow(false)
-    fun setVitalOn(on: Boolean) { vitalBypass.value = false; _vitalOn.value = on; store.vitalOn = on }
+    fun setVitalOn(on: Boolean) { if (on) addCard(DspKind.VITAL); vitalBypass.value = false; _vitalOn.value = on; store.vitalOn = on }
     fun setVital(v: com.ddalkkak.eq.dsp.VitalSettings) { val c = v.clean(); if (c != _vital.value) { _vital.value = c; store.vital = c } }
+
+    // ----- 딥 베이스 · 딸깍 진공관 (앱 설정) -----
+    private val _deepBassOn = MutableStateFlow(false)
+    val deepBassOn: StateFlow<Boolean> = _deepBassOn.asStateFlow()
+    private val _deepBass = MutableStateFlow(com.ddalkkak.eq.dsp.DeepBassSettings())
+    val deepBass: StateFlow<com.ddalkkak.eq.dsp.DeepBassSettings> = _deepBass.asStateFlow()
+    fun setDeepBassOn(on: Boolean) { if (on) addCard(DspKind.DEEPBASS); _deepBassOn.value = on; store.deepBassOn = on }
+    fun setDeepBass(v: com.ddalkkak.eq.dsp.DeepBassSettings) { val c = v.clean(); if (c != _deepBass.value) { _deepBass.value = c; store.deepBass = c } }
+    private val _tubeOn = MutableStateFlow(false)
+    val tubeOn: StateFlow<Boolean> = _tubeOn.asStateFlow()
+    private val _tube = MutableStateFlow(com.ddalkkak.eq.dsp.TubeSettings())
+    val tube: StateFlow<com.ddalkkak.eq.dsp.TubeSettings> = _tube.asStateFlow()
+    fun setTubeOn(on: Boolean) { if (on) addCard(DspKind.TUBE); _tubeOn.value = on; store.tubeOn = on }
+    fun setTube(v: com.ddalkkak.eq.dsp.TubeSettings) { val c = v.clean(); if (c != _tube.value) { _tube.value = c; store.tube = c } }
+    /** DSP 뒤에서 걸리는 프리앰프 (진공관의 왜곡 표시용) */
+    val dspLevelDb = MutableStateFlow(0.0)
+
+    // ----- DSP 탭에 넣은 카드 (처음엔 비어 있고 '+ DSP 추가' 로 넣음) -----
+    private val _dspCards = MutableStateFlow<List<DspKind>>(emptyList())
+    val dspCards: StateFlow<List<DspKind>> = _dspCards.asStateFlow()
+    private val _dspFolded = MutableStateFlow<Set<DspKind>>(emptySet())
+    val dspFolded: StateFlow<Set<DspKind>> = _dspFolded.asStateFlow()
+    private fun setCards(v: List<DspKind>) { _dspCards.value = v; store.dspCards = v.map { it.key } }
+    fun addCard(k: DspKind) { val now = _dspCards.value; if (k !in now) setCards(DspKind.entries.filter { it == k || it in now }) }
+    /** 끄고 카드도 뺌. 값은 처음으로 (PC 처럼 다시 넣으면 새것) */
+    fun removeCard(k: DspKind) { setDspOn(k, false); resetDsp(k); foldCard(k, false); setCards(_dspCards.value - k) }
+    fun foldCard(k: DspKind, on: Boolean) { _dspFolded.value = if (on) _dspFolded.value + k else _dspFolded.value - k; store.dspFolded = _dspFolded.value.map { it.key } }
+    fun setDspOn(k: DspKind, on: Boolean) = when (k) {
+        DspKind.VITAL -> setVitalOn(on); DspKind.DEEPBASS -> setDeepBassOn(on); DspKind.TUBE -> setTubeOn(on)
+        DspKind.DEESSER -> setDeesserOn(on); DspKind.SPATIAL -> setSpatialOn(on)
+    }
+    /** 값을 처음으로 (켜짐은 그대로) */
+    fun resetDsp(k: DspKind) = when (k) {
+        DspKind.VITAL -> setVital(com.ddalkkak.eq.dsp.VitalSettings.START); DspKind.DEEPBASS -> setDeepBass(com.ddalkkak.eq.dsp.DeepBassSettings())
+        DspKind.TUBE -> setTube(com.ddalkkak.eq.dsp.TubeSettings()); DspKind.DEESSER -> setDeesser(com.ddalkkak.eq.dsp.DeEsserSettings())
+        DspKind.SPATIAL -> { setReverbOn(false); setReverbAmount(SpatialFx.defaultAmount) }
+    }
+    private fun loadCards() {
+        val saved = store.dspCards
+        val first = saved == null           // 넣고 빼기가 생기기 전 버전에서 옴: 켜 뒀거나 값을 바꿔 둔 것은 넣어 둔 것으로
+        setCards(DspKind.entries.filter { k ->
+            saved != null && k.key in saved || when (k) {
+                DspKind.VITAL -> store.vitalOn || first && store.vital != com.ddalkkak.eq.dsp.VitalSettings.START
+                DspKind.DEEPBASS -> store.deepBassOn
+                DspKind.TUBE -> store.tubeOn
+                DspKind.DEESSER -> store.deesserOn || first && store.deesser != com.ddalkkak.eq.dsp.DeEsserSettings()
+                DspKind.SPATIAL -> store.spatialOn || first && (store.reverbOn || store.reverbAmount >= 0)
+            }
+        })
+        _dspFolded.value = store.dspFolded.let { f -> DspKind.entries.filter { it.key in f }.toSet() }
+    }
 
     // ----- 디에서 (앱 설정). 줄이기만 해서 프리앰프는 안 바뀜 -----
     private val _deesserOn = MutableStateFlow(false)
     val deesserOn: StateFlow<Boolean> = _deesserOn.asStateFlow()
     /** 컨볼루션이 돌고 있고 켠 DSP 가 하나라도 있음 (쉬는 중이라도 소리에 DSP 는 걸림) */
     val dspActive: kotlinx.coroutines.flow.Flow<Boolean> =
-        kotlinx.coroutines.flow.combine(convRunning, _spatialOn, _vitalOn, _deesserOn) { c, s, v, d -> c && (s || v || d) }
-    val dspActiveNow: Boolean get() = convRunning.value && (_spatialOn.value || _vitalOn.value || _deesserOn.value)
+        kotlinx.coroutines.flow.combine(convRunning, _spatialOn, _vitalOn, _deesserOn, kotlinx.coroutines.flow.combine(_deepBassOn, _tubeOn) { b, t -> b || t }) {
+            c, s, v, d, bt -> c && (s || v || d || bt) }
+    val dspActiveNow: Boolean get() = convRunning.value && (_spatialOn.value || _vitalOn.value || _deesserOn.value || _deepBassOn.value || _tubeOn.value)
     private val _deesser = MutableStateFlow(com.ddalkkak.eq.dsp.DeEsserSettings())
     val deesser: StateFlow<com.ddalkkak.eq.dsp.DeEsserSettings> = _deesser.asStateFlow()
-    fun setDeesserOn(on: Boolean) { _deesserOn.value = on; store.deesserOn = on }
+    fun setDeesserOn(on: Boolean) { if (on) addCard(DspKind.DEESSER); _deesserOn.value = on; store.deesserOn = on }
     fun setDeesser(v: com.ddalkkak.eq.dsp.DeEsserSettings) { val c = v.clean(); if (c != _deesser.value) { _deesser.value = c; store.deesser = c } }
 
-    /** 크로스피드 · 리버브 · Vital DSP 가 이 프로필의 프리앰프를 모두 얼마나 더 내리는지 (컨볼루션에서만) */
+    /** 크로스피드 · 리버브 · Vital DSP · 딥 베이스 · 진공관이 이 프로필의 프리앰프를 모두 얼마나 더 내리는지 (컨볼루션에서만) */
     fun dspHeadroomDb(p: Profile): Double {
         val sp = spatialHeadroomDb()
-        if (!_vitalOn.value) return sp
+        val deep = _deepBass.value.takeIf { _deepBassOn.value && it.amount > 0 }; val tube = _tube.value.takeIf { _tubeOn.value && it.active }
+        if (!_vitalOn.value && deep == null && tube == null) return sp
         val fir = fir(p)
-        return sp + com.ddalkkak.eq.dsp.Vital.headroomDb(_vital.value, p.curvesDb(fir, com.ddalkkak.eq.dsp.Eq.PREAMP_GRID), p.appliedPreamp(fir) - sp)
+        return sp + com.ddalkkak.eq.dsp.DspHeadroom.db(_vital.value.takeIf { _vitalOn.value }, deep, tube, p.curvesDb(fir, com.ddalkkak.eq.dsp.Eq.PREAMP_GRID), p.appliedPreamp(fir) - sp)
     }
     private val _noCaptureApps = MutableStateFlow<Set<String>>(emptySet())
     val noCaptureApps: StateFlow<Set<String>> = _noCaptureApps.asStateFlow()
@@ -212,6 +266,11 @@ object AppState {
         _vital.value = store.vital
         _deesserOn.value = false
         _deesser.value = store.deesser
+        _deepBassOn.value = false
+        _deepBass.value = store.deepBass
+        _tubeOn.value = false
+        _tube.value = store.tube
+        loadCards()
         _longApps.value = store.longApps
         _theme.value = store.theme
         _guideDone.value = store.guideDone

@@ -188,7 +188,11 @@ private fun CompareCard(p: com.ddalkkak.eq.model.Profile, can: Boolean) {
             val vt by AppState.vital.collectAsState()
             val rv by AppState.reverbOn.collectAsState()
             val amt by AppState.reverbAmount.collectAsState()
-            val off = remember(p, convOn, sp, rv, amt, vtOn, vt) { p.loudnessOffsetDb(AppState.fir(p), if (convOn) AppState.dspHeadroomDb(p) else 0.0) }
+            val dbOn by AppState.deepBassOn.collectAsState()
+            val db by AppState.deepBass.collectAsState()
+            val tbOn by AppState.tubeOn.collectAsState()
+            val tb by AppState.tube.collectAsState()
+            val off = remember(p, convOn, sp, rv, amt, vtOn, vt, dbOn, db, tbOn, tb) { p.loudnessOffsetDb(AppState.fir(p), if (convOn) AppState.dspHeadroomDb(p) else 0.0) }
             val mag = "%.1f".format(kotlin.math.abs(off))
             Hint(if (kotlin.math.abs(off) < 0.05) "두 쪽 음량이 같아요"
                 else if (off < 0) "EQ 쪽이 $mag dB 작아서 원음을 $mag dB 낮춰 맞췄어요"

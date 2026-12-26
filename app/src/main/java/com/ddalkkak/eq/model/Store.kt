@@ -54,6 +54,29 @@ class Store(private val ctx: Context) {
         get() = com.ddalkkak.eq.dsp.DeEsserSettings().let { d -> d.copy(prefs.getInt("deesserAmount", d.amount), prefs.getInt("deesserFreq", d.freq)).clean() }
         set(v) = prefs.edit().putInt("deesserAmount", v.amount).putInt("deesserFreq", v.freq).apply()
 
+    // ----- 딥 베이스 · 딸깍 진공관 (앱 설정) -----
+    var deepBassOn: Boolean
+        get() = prefs.getBoolean("deepBassOn", false)
+        set(v) = prefs.edit().putBoolean("deepBassOn", v).apply()
+    var deepBass: com.ddalkkak.eq.dsp.DeepBassSettings
+        get() = com.ddalkkak.eq.dsp.DeepBassSettings().let { d -> d.copy(prefs.getInt("deepBassAmount", d.amount), prefs.getInt("deepBassHz", d.hz)).clean() }
+        set(v) = prefs.edit().putInt("deepBassAmount", v.amount).putInt("deepBassHz", v.hz).apply()
+    var tubeOn: Boolean
+        get() = prefs.getBoolean("tubeOn", false)
+        set(v) = prefs.edit().putBoolean("tubeOn", v).apply()
+    var tube: com.ddalkkak.eq.dsp.TubeSettings
+        get() = com.ddalkkak.eq.dsp.TubeSettings().let { d -> d.copy(prefs.getInt("tubeWarm", d.warm), prefs.getInt("tubeClear", d.clear)).clean() }
+        set(v) = prefs.edit().putInt("tubeWarm", v.warm).putInt("tubeClear", v.clear).apply()
+
+    /** DSP 탭에 넣은 카드들 (DspKind.key, 쉼표로). null = 넣고 빼기가 생기기 전 버전에서 온 것 */
+    var dspCards: List<String>?
+        get() = prefs.getString("dspCards", null)?.split(",")?.filter { it.isNotEmpty() }
+        set(v) = prefs.edit().putString("dspCards", v?.joinToString(",")).apply()
+    /** 접어 둔 DSP 카드 */
+    var dspFolded: List<String>
+        get() = (prefs.getString("dspFolded", null) ?: "").split(",").filter { it.isNotEmpty() }
+        set(v) = prefs.edit().putString("dspFolded", v.joinToString(",")).apply()
+
     /** 화면 테마: system | light | dark */
     var theme: String
         get() = prefs.getString("theme", "system") ?: "system"

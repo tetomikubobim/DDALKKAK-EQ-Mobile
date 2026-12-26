@@ -170,7 +170,21 @@ v1.3.0 위에서 작업. 버전은 1.4.0(10400)으로 올림 (사용자 결정, 
   - 차례: 캡처 → Vital → 크로스피드 → IR. PC 는 프리앰프 뒤에서 처리하므로 폰은 `levelDb` 로 배음 · 저음 컴프레서를 같은 크기에 맞춤
   - 넘침은 고정 프리앰프로: `AppState.dspHeadroomDb` = 크로스피드 + `Vital.headroomDb`(EQ 곡선까지 합쳐 PC 자동 프리앰프와 같은 규칙)
   - 태블릿(SM6225) 계산 시간: 처음 값 0.04ms, 다 켜면 1.3ms (한 블록 10.7ms)
+  - **새 식 (12-26, v1.5.0)**: PC 가 원본 기기를 잰 값에 다시 맞춘 것을 그대로 옮김 (원본과 설정마다 제일 큰 오차 중앙 0.02 dB, 최악 0.14 — 자세한 것은 PC `HANDOFF.md` 7 의 'Vital DSP'). 처음 값 Process 40 · Bass Soft 12.
+    `Vital.kt` = PC `vital.py`(응답 · 음량 맞춤) + `Vital.cpp`(처리): `VitalShape` 노브 값 → 식, `Fitter` 식 → 디지털 필터, `Lane` 필터 돌리기, `VitalProcessor.press` 저음 컴프레서(회로에 물린 저항, 좌우를 더한 저음을 들음).
+    **표는 `VitalTables.kt` — 손으로 고치지 말 것.** PC `app/core/vital_tables.py` 를 고친 뒤 PC 의 `tools/make_vital_tables.py` 가 만듦 (두 저장소가 옆에 있어야 함).
+    저장된 예전 값(`rev` 2)은 읽을 때 `Vital.fromRev2` 가 지금 눈금으로 (PC `vital.REV2` 와 같은 표, golden 의 `old` 로 비교). rev 3 이하의 Drive 는 0 으로. 넘침 계산은 PC 격자처럼 20 kHz 까지 (`PEAK_GRID`).
+    Drive −100~100 = 필터로 들어가는 크기 −20.7~+5.6 dB, Split = 앞에 Soft 단 하나 더(세기 고정, Drive 는 여기에만). 배음은 노브가 아니라 나가는 소리의 제곱 · 세제곱으로 늘 작게(2배 샘플레이트에서). 그래프는 `VitalProcessor(linear = true)` 로 배음 · 컴프만 빼고 잼(Drive 는 보임).
+    단위 시험만 통과(108개). PC 에서 잰 계산 시간: 512 프레임(10.7 ms)에 처음 값 0.05 ms · 다 켜면 0.12 ms, 값을 바꿀 때 필터 만들기 0.3~1 ms. **폰 소리 · 화면 · 폰에서의 계산 시간은 확인 안 함**. PC 와 같이 내야 함 (한쪽만 내면 같은 값인데 소리가 다름)
 - 재생 앱 목록: `ui/AppKinds.kt` `splitApps`, 1분 넘게 소리 낸 앱은 `SessionWatcher.noteLong` 이 기억
+- [x] ④ 딥 베이스 · 딸깍 진공관 · 골라 넣기 (12-26, v1.5.0). 가상 저음은 스피커용이라 폰에 안 넣음 (사용자 결정)
+  - `dsp/DeepBass.kt`, `dsp/Tube.kt`(PC `Tube.cpp`, 48 kHz 만, 64샘플 늦음), `dsp/DspHeadroom.kt`(넘침을 합쳐서). 표 `TubeTables.kt` 는 PC `tools/make_tube_tables.py` 가 만듦 — 손으로 고치지 말 것. 기준값 `golden_tube.json`
+  - 차례: 캡처 → Vital → 딥 베이스 → 진공관 → 디에서 → 크로스피드 → IR. 진공관도 `levelDb` 로 PC 와 같은 크기에서 곡선을 지남 (EQ 는 폰에서 뒤에 걸리므로 EQ 를 크게 쓰면 배음이 PC 와 조금 다름)
+  - 넘침은 폰이 10 Hz 까지 봐서(PC 는 20 Hz) 딥 베이스를 켜면 PC 보다 0.6 dB 쯤 더 내림 — 일부러 그대로
+  - 카드 목록 `engine/DspKind.kt` · `AppState.dspCards`(저장 `dspCards`), 틀 `ui/DspCard.kt`, 새 카드 `ui/ToneCards.kt`. 예전 버전에서 켜 뒀거나 값을 바꾼 DSP 는 카드가 남음 (`loadCards`)
+  - 프로필이 없을 때 크로스피드만 걸리고 Vital 등과 프리앰프가 빠지던 것 고침 (`EqService.NO_PROFILE`)
+  - 태블릿(TB331FC)에서 확인: 넣기 · 빼기 · 접기 · 노브 빨리 돌리기 · 전부 켜기, 끊김 0, 진공관 CPU 한 코어의 약 12 %. **귀로 듣는 확인은 안 함**
+  - 기기 시험 때: `cmd media_session volume` 이 이 태블릿에서 안 먹음. 소리를 내기 전에 사용자에게 묻고, 볼륨이 정말 바뀌었는지 확인할 것
 - [x] ③ 디에서: `dsp/DeEsser.kt`(PC `engine/core/DeEsser.h` 와 같음), `ui/DeEsserCard.kt`, 부드럽게 바꾸기는 Vital 과 같이 `dsp/FadeStage.kt`. 늘 소리 전체에, 처음엔 꺼짐. PC 의 '보컬에만'도 없앰
 - [x] 실제 재생 소리로 계산 확인 (12-24, S23, 유튜브 앱 소리, 설정 7가지 × 약 7초): 캡처한 입력을 PC 엔진에 같은 값으로 넣은 결과와 차이 -140 dB 아래, Vital 을 세게(배음 · 저음 컴프레서) 켰을 때만 -95 dB (프리앰프를 0.1 dB 로 반올림해서). 재생 끊김 0
 - [x] 폰 리모컨 (사용자 결정: 재생 · 이전/다음 · 위치 · 셔플 · 반복 · 곡 정보 · PC 볼륨 · 모드만, 탭 오른쪽 위 스위치로 끔. EQ 켜기 · 원음 비교 · 노래방 · 가사는 뺌): `link/PcRemote.kt` · `ui/RemoteScreen.kt`, PC 는 `app/core/remote.py` · `app/ui/phone_remote.py`, 형식은 PC `docs/mobile/protocol.md` 2.4
@@ -192,5 +206,5 @@ v1.3.0 위에서 작업. 버전은 1.4.0(10400)으로 올림 (사용자 결정, 
   - 시험용 FIR: `release/test_ir/` (git 제외) — `test_phone.wav`(400Hz~3kHz 만), `test_left_muffled.wav`(왼쪽만 먹먹)
   - 직접 캡처 권한을 손으로 줄 때 `am instrument` 에 `-w` 를 꼭 붙일 것. `--no-restart` 만 주고 `-w` 를 빼면 시스템에 빈 기록이 남아 그 뒤로 계속 거부됨 (강제 종료해도 안 풀림, 태블릿에서 겪음)
 - [x] 새 버전 알림 (12-24): 앱을 열 때 하루 한 번 확인 → 홈 카드 (`Updater.daily` · `UpdateBanner`). 1.3.0 이하는 이 기능이 없어서 알림이 안 감
-- [x] DSP 탭 곡선 (12-24): `dsp/DspCurve.kt`(실제 처리 코드에 임펄스를 통과시켜 잼, PC DSP 탭과 같은 뜻) · `ui/DspGraph.kt`. 소리에 따라 달라지는 것(Bass Comp · Drive · 디에서)은 안 보임
+- [x] DSP 탭 곡선 (12-24): `dsp/DspCurve.kt`(실제 처리 코드에 임펄스를 통과시켜 잼, PC DSP 탭과 같은 뜻) · `ui/DspGraph.kt`. 소리에 따라 달라지는 것(Bass Comp · 배음 · 디에서)은 안 보임
 - 안 넣음: 스템EQ, BRIR 파일 가져오기. 곡 음량 맞춤은 비추천으로 둠. 라우드니스 보정도 안 넣기로 함 (사용자 결정, 12-24)

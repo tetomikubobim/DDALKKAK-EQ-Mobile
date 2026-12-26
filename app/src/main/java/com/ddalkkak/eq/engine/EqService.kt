@@ -206,13 +206,13 @@ class EqService : Service() {
         }
         scope.launch {
             // 컨볼루션 IR: 프로필·비교 상태·DSP 프리앰프가 바뀌면 다시 만듦 (쉬는 중이면 EQ 없이)
-            combine(AppState.current().combine(AppState.autoPaused) { p, paused -> if (paused) p?.withoutEq() else p }, AppState.compare, AppState.bypass, AppState.convRunning) { prof, cmp, byp, on ->
+            combine(AppState.current().combine(AppState.autoPaused) { p, paused -> if (p == null || paused) (p ?: NO_PROFILE).withoutEq() else p }, AppState.compare, AppState.bypass, AppState.convRunning) { prof, cmp, byp, on ->
                 if (on) Triple(prof, cmp, byp) else null
-            }.combine(dspSetting()) { a, dsp -> a?.let { t -> Triple(t, t.first?.let(AppState::dspHeadroomDb) ?: 0.0, dsp) } }   // dsp 까지 넣어야 프리앰프가 같아도 DSP 값이 전해짐
+            }.combine(dspSetting()) { a, dsp -> a?.let { t -> Triple(t, AppState.dspHeadroomDb(t.first), dsp) } }   // dsp 까지 넣어야 프리앰프가 같아도 DSP 값이 전해짐
             .distinctUntilChanged().conflate().collect { a ->
                 val c = conv ?: return@collect
                 val (t, hr, _) = a ?: return@collect
-                val p = t.first ?: run { applySpatial(c, t.second && t.third || AppState.spatialBypass.value); return@collect }      // 프로필이 없으면 DSP 만
+                val p = t.first                          // 프로필이 없으면 EQ 없이 DSP (와 그만큼의 프리앰프) 만
                 val off = t.second && t.third
                 // DSP 가 소리를 키우면 프리앰프(IR)를 먼저 내린 뒤에 켜고, 줄이면 DSP 부터 뺌 → 바꾸는 동안 커지지 않게
                 val up = c === lastIrConv && hr > lastHeadroom + 0.05; val down = c === lastIrConv && hr < lastHeadroom - 0.05
@@ -337,6 +337,7 @@ class EqService : Service() {
     private var conv: ConvEngine? = null
     @Volatile private var lastIr: List<FloatArray>? = null
     @Volatile private var lastIrConv: ConvEngine? = null
+    private val NO_PROFILE = com.ddalkkak.eq.model.Profile(id = "", name = "")
     /** 마지막 IR 이 DSP 몫으로 내려 둔 프리앰프 (dB) */
     @Volatile private var lastHeadroom = 0.0
     /** 컨볼루션을 시작할 때 이미 있던 세션 (캡처가 안 되므로 일반 EQ) */
@@ -353,15 +354,21 @@ class EqService : Service() {
     private fun spatialSetting() = combine(AppState.spatialOn, AppState.reverbOn, AppState.reverbAmount) { on, rv, amt -> Triple(on, rv, amt) }
     /** DSP 설정 가운데 아무거나 바뀌면 */
     private fun dspSetting() = combine(spatialSetting(), AppState.vitalOn, AppState.vital, AppState.vitalBypass,
-        combine(AppState.deesserOn, AppState.deesser) { on, d -> on to d }) { s, on, v, byp, de -> listOf<Any>(s, on, v, byp, de) }
+        combine(AppState.deesserOn, AppState.deesser, AppState.deepBassOn, AppState.deepBass, combine(AppState.tubeOn, AppState.tube) { on, t -> on to t }) {
+            on, d, dbOn, db, tb -> listOf<Any>(on, d, dbOn, db, tb) }) { s, on, v, byp, de -> listOf<Any>(s, on, v, byp, de) }
 
-    /** Vital DSP · 디에서 (앱 설정). Vital 을 빼고 비교 중이면 처리만 빼고 프리앰프는 그대로 */
+    /** 음색 DSP: Vital · 딥 베이스 · 딸깍 진공관 · 디에서 (앱 설정). Vital 을 빼고 비교 중이면 처리만 빼고 프리앰프는 그대로 */
     private fun applyTone(c: ConvEngine, p: com.ddalkkak.eq.model.Profile, headroomDb: Double, off: Boolean) {
         val level = p.appliedPreamp(AppState.fir(p)) - headroomDb
         val vital = AppState.vital.value.takeIf { !off && AppState.vitalOn.value && !AppState.vitalBypass.value }
         val de = AppState.deesser.value.takeIf { !off && AppState.deesserOn.value }
-        android.util.Log.i("EqService", "DSP: Vital ${vital != null} · 디에서 ${de?.amount ?: "꺼짐"} · 프리앰프 %.1f dB (DSP 몫 %.1f)".format(level, headroomDb))
+        val deep = AppState.deepBass.value.takeIf { !off && AppState.deepBassOn.value }
+        val tube = AppState.tube.value.takeIf { !off && AppState.tubeOn.value }
+        AppState.dspLevelDb.value = level
+        android.util.Log.i("EqService", "DSP: Vital ${vital != null} · 딥 베이스 ${deep ?: "꺼짐"} · 진공관 ${tube ?: "꺼짐"} · 디에서 ${de?.amount ?: "꺼짐"} · 프리앰프 %.1f dB (DSP 몫 %.1f)".format(level, headroomDb))
         c.setVital(vital, level)
+        c.setDeepBass(deep)
+        c.setTube(tube, level)
         c.setDeesser(de, level)
     }
 
@@ -507,7 +514,7 @@ class EqService : Service() {
             if (!c.direct) c.onFirstSignal = { scope.launch { handOverPreConv() } }
             c.onLost = { why -> scope.launch { convLost(c, why) } }
             c.limiterOn = AppState.limiter.value
-            AppState.active?.let { if (AppState.autoPaused.value) it.withoutEq() else it }?.let {
+            (AppState.active?.takeIf { !AppState.autoPaused.value } ?: (AppState.active ?: NO_PROFILE).withoutEq()).let {
                 val hr = AppState.dspHeadroomDb(it)
                 val ir = convIr(it, AppState.compare.value, AppState.bypass.value, hr)
                 c.setIr(ir); lastIr = ir; lastIrConv = c; lastHeadroom = hr

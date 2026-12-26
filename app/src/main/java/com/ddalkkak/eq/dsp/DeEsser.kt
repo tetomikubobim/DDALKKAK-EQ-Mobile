@@ -29,8 +29,8 @@ class DeEsser(s: DeEsserSettings, levelDb: Double = 0.0, fs: Double = 48000.0) :
     private val a = s.amount.coerceIn(0, 100) / 100.0
     private val threshold = -3 - 15 * a          // 목소리 대역보다 이만큼 작을 때부터
     private val most = 16 * a                    // 많아야 이만큼 (dB)
-    private val band = Vital.two(false, s.freq.coerceIn(3000, 12000).toDouble(), 0.9, fs).let { c -> Array(2) { State(c) } }
-    private val ref = Vital.two(false, 1000.0, 0.45, fs).let { c -> Array(2) { State(c) } }
+    private val band = Vital.band(s.freq.coerceIn(3000, 12000).toDouble(), 0.9, fs).let { c -> Array(2) { State(c) } }
+    private val ref = Vital.band(1000.0, 0.45, fs).let { c -> Array(2) { State(c) } }
     private val floor = 2 * 1e-6 * 10.0.pow(-levelDb / 10)
     private fun k(fs: Double, ms: Double) = 1 - exp(-1000.0 / (fs * ms))
     private val bandUp = k(fs, 6.0); private val bandDown = k(fs, 25.0)

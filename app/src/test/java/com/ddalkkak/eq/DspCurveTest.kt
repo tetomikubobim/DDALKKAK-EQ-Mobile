@@ -24,7 +24,8 @@ class DspCurveTest {
     }
 
     @Test fun vitalMatchesFormula() {
-        for (v in listOf(VitalSettings(), VitalSettings(process = 80.0, bass = 60.0, midHi = 4000.0, lcGain = 50.0), VitalSettings(bass = -100.0, bassComp = 70.0, drive = 60.0))) {
+        for (v in listOf(VitalSettings(), VitalSettings(process = 80.0, bass = 60.0, midHi = 4000.0, lcGain = 50.0), VitalSettings(bass = -100.0, bassComp = 70.0, drive = 60.0),
+            VitalSettings(split = true, soft = 70.0, tight = 40.0, drive = -40.0, bassComp = 30.0))) {
             val r = DspCurve.measure(v, null)
             val t = Vital.trimDb(v)
             same("Vital", Vital.responseDb(v, DspCurve.FREQ).map { it + t }.toDoubleArray(), r.same)

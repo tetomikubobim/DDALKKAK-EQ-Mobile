@@ -103,7 +103,7 @@ object Feedback {
             appendLine("적용 방식: ${AppState.attachMode.value} · 컨볼루션 ${if (AppState.convRunning.value) "동작 중" else "꺼짐"} · 직접 캡처 $direct ${DirectStart.error.value}")
             appendLine("쉬는 중: ${AppState.autoPaused.value} · 자동 전환 ${AppState.autoSwitch.value} · 연결한 기기 ${AppState.deviceMap.value.size}개")
             appendLine("출력: 종류 ${AppState.output.value?.type}")
-            appendLine("DSP: 크로스피드 ${AppState.spatialOn.value} · 리버브 ${AppState.reverbOn.value} (${AppState.reverbAmount.value}) · Vital ${AppState.vitalOn.value} · 디에서 ${AppState.deesserOn.value} · 리미터 ${AppState.limiter.value}")
+            appendLine("DSP: 크로스피드 ${AppState.spatialOn.value} · 리버브 ${AppState.reverbOn.value} (${AppState.reverbAmount.value}) · Vital ${AppState.vitalOn.value} · 딥 베이스 ${AppState.deepBassOn.value} (${AppState.deepBass.value.hz} Hz ${AppState.deepBass.value.amount}) · 진공관 ${AppState.tubeOn.value} (${AppState.tube.value.warm}/${AppState.tube.value.clear}) · 디에서 ${AppState.deesserOn.value} · 리미터 ${AppState.limiter.value}")
             appendLine("재생 앱 찾기: ${AppState.detectMethod.value}")
             appendLine("살아 있는 세션: ${AppState.liveSessions.value} · 붙인 세션: ${AppState.attachedSessions.value}")
             appendLine("재생 중: ${AppState.playingApps.value} · 제외: ${AppState.excludedApps.value} · 캡처 안 됨: ${AppState.noCaptureApps.value}")

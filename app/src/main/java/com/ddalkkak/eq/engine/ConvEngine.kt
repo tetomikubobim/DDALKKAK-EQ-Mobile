@@ -20,7 +20,7 @@ import kotlin.math.sqrt
  * 캡처는 효과 '전' 소리라 음소거와 상관없이 원음이 들어옴.
  * - 캡처를 막아 둔 앱(allowAudioPlaybackCapture=false)은 캡처가 안 되므로 '재생 앱별 EQ'에서 제외해야 소리가 남
  * - 제외한 앱은 캡처에서도 빼서(excludeUid) 원래대로 들림
- * - DSP 는 컨볼루션 앞에서 (PC 와 같은 차례): 캡처 → Vital DSP → 디에서 → HRTF 크로스피드(IIR, 좌우 섞기) (+ 리버브 FIR) → IR(PEQ·좌우·프리앰프) → 리미터 → 재생
+ * - DSP 는 컨볼루션 앞에서 (PC 와 같은 차례): 캡처 → Vital DSP → 딥 베이스 → 딸깍 진공관 → 디에서 → HRTF 크로스피드(IIR, 좌우 섞기) (+ 리버브 FIR) → IR(PEQ·좌우·프리앰프) → 리미터 → 재생
  * - 크로스피드가 더할 수 있는 만큼(headroom) 프리앰프를 미리 내림 (EqService) → 음량이 바뀌지 않음.
  *   리미터는 혹시 0 dBFS 를 넘칠 때를 위한 안전장치일 뿐 (보통은 걸리지 않음, 설정의 '클리핑 방지 리미터'로 끔)
  * - projection 이 없으면 직접 캡처(PrivAudio): 원래 소리는 스피커로 안 나가고, 캡처를 막는 앱도 들어옴
@@ -88,6 +88,12 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
     /** Vital DSP (null = 끔). levelDb: 뒤에서 걸릴 프리앰프 (배음 · 저음 컴프레서가 PC 와 같게) */
     fun setVital(s: com.ddalkkak.eq.dsp.VitalSettings?, levelDb: Double = 0.0) = vital.set(s, levelDb)
     private val vital = com.ddalkkak.eq.dsp.VitalStage(fs, block)
+    /** 딥 베이스 (null = 끔) */
+    fun setDeepBass(s: com.ddalkkak.eq.dsp.DeepBassSettings?) = deepBass.set(s)
+    private val deepBass = com.ddalkkak.eq.dsp.DeepBassStage(fs, block)
+    /** 딸깍 진공관 (null = 끔). levelDb: 뒤에서 걸릴 프리앰프 (배음이 PC 와 같게) */
+    fun setTube(s: com.ddalkkak.eq.dsp.TubeSettings?, levelDb: Double = 0.0) = tube.set(s, levelDb)
+    private val tube = com.ddalkkak.eq.dsp.TubeStage(fs, block)
     /** 디에서 (null = 끔) */
     fun setDeesser(s: com.ddalkkak.eq.dsp.DeEsserSettings?, levelDb: Double = 0.0) = deesser.set(s, levelDb)
     private val deesser = com.ddalkkak.eq.dsp.DeEsserStage(fs, block)
@@ -218,6 +224,8 @@ class ConvEngine(private val ctx: Context, private val projection: MediaProjecti
                 Log.d("ConvEngine", "캡처 RMS %.5f".format(inputRms))
             }
             vital.process(inb)
+            deepBass.process(inb)
+            tube.process(inb)
             deesser.process(inb)
             spatialBlock(inb)
             val c = conv

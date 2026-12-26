@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -31,10 +33,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ddalkkak.eq.engine.AppState
+import com.ddalkkak.eq.engine.DspKind
 import com.ddalkkak.eq.engine.PrivAudio
 import kotlin.math.roundToInt
 
 /** 'DSP' 탭: 프로필과 상관없이 앱 전체에 걸리는 소리 효과. 모두 컨볼루션(재생 캡처) 모드에서만 걸림 */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun DspScreen(modifier: Modifier) {
     val enabled by AppState.enabled.collectAsState()
@@ -45,13 +49,23 @@ fun DspScreen(modifier: Modifier) {
       Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         if (!pin) { LargeTitle("DSP"); DspGraph() }
         Hint("어떤 프로필을 쓰든 똑같이 걸려요", modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp))
-        ConvNeededCard()
-        DspStatus(enabled)
-        SectionLabel("음색")
-        VitalCard()
-        DeEsserCard()
-        SectionLabel("공간 음장")
-        SpatialCard()
+        val cards by AppState.dspCards.collectAsState()
+        if (cards.isNotEmpty()) { ConvNeededCard(); DspStatus(enabled) }
+        var added by remember { mutableStateOf<DspKind?>(null) }        // 방금 넣은 카드 (소리에 걸리는 차례로 놓여서 화면 밖일 수 있음 → 보이게 옮김)
+        for (k in cards) androidx.compose.runtime.key(k) {
+            val spot = remember { BringIntoViewRequester() }
+            if (added == k) androidx.compose.runtime.LaunchedEffect(Unit) { kotlinx.coroutines.delay(250); spot.bringIntoView(); added = null }
+            Column(Modifier.bringIntoViewRequester(spot)) {
+                when (k) {
+                    DspKind.VITAL -> VitalCard()
+                    DspKind.DEEPBASS -> DeepBassCard()
+                    DspKind.TUBE -> TubeCard()
+                    DspKind.DEESSER -> DeEsserCard()
+                    DspKind.SPATIAL -> SpatialCard()
+                }
+            }
+        }
+        DspAdd(cards) { added = it }
         VSpace(24)
       }
     }
@@ -139,6 +153,8 @@ fun DspStatus(enabled: Boolean, onOpen: (() -> Unit)? = null) {
     val vitalOn by AppState.vitalOn.collectAsState()
     val vitalBypass by AppState.vitalBypass.collectAsState()
     val deesserOn by AppState.deesserOn.collectAsState()
+    val deepOn by AppState.deepBassOn.collectAsState()
+    val tubeOn by AppState.tubeOn.collectAsState()
     val spatialOn by AppState.spatialOn.collectAsState()
     val convOn by AppState.convRunning.collectAsState()
     val rms by AppState.convInputRms.collectAsState()
@@ -149,7 +165,7 @@ fun DspStatus(enabled: Boolean, onOpen: (() -> Unit)? = null) {
     val reverbOn by AppState.reverbOn.collectAsState()
     val reverbAmt by AppState.reverbAmount.collectAsState()
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    if (!(enabled && convOn && (spatialOn || vitalOn || deesserOn))) {
+    if (!(enabled && convOn && (spatialOn || vitalOn || deesserOn || deepOn || tubeOn))) {
         if (onOpen != null) Card(onClick = onOpen) { KeyValue("DSP", "꺼짐 ›", C.Text2) }
         return
     }
@@ -173,6 +189,8 @@ fun DspStatus(enabled: Boolean, onOpen: (() -> Unit)? = null) {
                     fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = if (hearing) C.Accent else C.Text)
                 Hint(listOfNotNull(
                     if (vitalOn) "Vital DSP" + (if (vitalBypass) " (빼고 듣는 중)" else "") else null,
+                    if (deepOn) "딥 베이스" else null,
+                    if (tubeOn) "딸깍 진공관" else null,
                     if (deesserOn) "디에서" else null,
                     if (spatialOn) "크로스피드" else null,
                     if (spatialOn && reverbOn) "리버브 ${reverbAmt.roundToInt()}%" else null).joinToString(" · ") +
